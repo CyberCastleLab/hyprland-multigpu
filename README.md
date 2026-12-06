@@ -1,63 +1,71 @@
-# Hyprland Multi-GPU (Per-GPU Native Composition + 4K@120Hz eGPU)
+# Hyprland Multi-GPU — Native Per-GPU Composition for 4K@120Hz eGPU + iGPU
 
-Patches, arquitetura, sondas de medição e ferramentas de operação para rodar **Hyprland 0.57.2** + **Aquamarine 0.16.0** com **composição nativa por GPU** em sistemas híbridos iGPU + eGPU (ex.: **AMD Radeon 680M** + **NVIDIA RTX 4090 via Thunderbolt 3**).
+Patches, architecture documentation, measurement probes, and session tooling for running **Hyprland 0.57.2** and **Aquamarine 0.16.0** with **true per-GPU native composition** on hybrid iGPU + eGPU Linux setups (tested on **AMD Radeon 680M** + **NVIDIA RTX 4090 over Thunderbolt 3**).
 
-- **Sem cópia 4K pelo cabo Thunderbolt** em janelas nativas e tela cheia.
-- **119,5 FPS compostos** (em janela) e **119,88 FPS em Direct Scanout** na TV 4K@120Hz ligada na eGPU.
-- **Latência envio → tela reduzida pela metade** (`15,9 ms → 8,2 ms`) via `late_latch` v2 + `CommitTiming` + grade de fase de vblank.
-- **0 stalls ≥ 8 ms** nos cenários `nativo`, `cross` e `shm`.
-- **Modo IA = 0 MiB de VRAM na 4090** (destruição automática de contextos EGL/Vulkan quando nenhuma saída usa a eGPU).
-- **Imune ao `pacman -Syu` / `yay`:** isolamento de 87 bibliotecas voláteis em `prefix/lib` + wrapper de sessão com rollback automático.
+- **Zero 4K copies over Thunderbolt** for native windowed and fullscreen workloads.
+- **119.5 FPS composed** (windowed) and **119.88 FPS Direct Scanout** (fullscreen) on a 4K@120Hz display driven by the eGPU.
+- **Half the end-to-end latency** (`15.9 ms → 8.2 ms`) via deadline-based `late_latch` v2, `wp_commit_timing` early-release, and hardware vblank phase-locking.
+- **0 stalls ≥ 8 ms** across `native`, `cross-GPU`, and `SHM` regression workloads.
+- **0 MiB VRAM on the eGPU in AI Mode** — EGL and Vulkan contexts on the secondary GPU are automatically torn down when no active output uses it.
+- **Rolling-release resilient (`pacman -Syu` / `yay` safe):** automatic volatile shared-library bundling in `prefix/lib` + session wrapper with automatic rollback (`current → previous → /usr/bin/Hyprland`).
 
 ---
 
-## Benchmarks Medidos no Hardware Real
+## Real Hardware Benchmarks
 
-Hardware de referência: Minisforum UM690 (Ryzen 9 6900HX + Radeon 680M) + RTX 4090 eGPU (Thunderbolt 3, 20 Gb/s, driver NVIDIA open `620.85.02`), TV Samsung 4K@60Hz na iGPU (`HDMI-A-1`) + TV TCL C6K 4K@120Hz na 4090 (`HDMI-A-3`).
+Reference machine: Minisforum UM690 (Ryzen 9 6900HX + Radeon 680M iGPU) + RTX 4090 eGPU (Thunderbolt 3, 20 Gb/s link, NVIDIA open kernel driver `620.85.02`), driving a 4K@60Hz Samsung TV on the iGPU (`HDMI-A-1`) and a 4K@120Hz TCL C6K TV on the eGPU (`HDMI-A-3`).
 
-| Métrica na TCL 4K@120Hz (`HDMI-A-3`) | Hyprland Stock / Inicial | Atual (`76ad5a5` + `c271bcc`) |
+| Metric on 4K@120Hz eGPU Display (`HDMI-A-3`) | Stock / Baseline | Current (`76ad5a5` + `c271bcc`) |
 |---|---:|---:|
-| Jogo em tela cheia (Direct Scanout) | 9 FPS | **119,88 FPS** |
-| Janela composta NVIDIA (`es2gears`) | 61–86 FPS | **113–119,5 FPS** |
-| Latência envio → tela (frame callback) | 15,76 ms | **8,14 ms** |
-| Cliente FIFO/NVIDIA 3 ms (com outro animando) | 0% em 1 vblank | **77–82% em 1 vblank** |
-| Stalls ≥ 8 ms (`nativo` / `cross` / `shm`) | 6 / 9 / 584 | **0 / 0 / 0** |
-| Banda TB3 no cenário nativo | 574 MB/s (ruído) | **3–6 MB/s** |
-| VRAM na 4090 em Modo IA | ~400+ MiB | **0 MiB** |
+| Fullscreen Vulkan app (Direct Scanout) | 9 FPS | **119.88 FPS** |
+| Windowed NVIDIA OpenGL app (`es2gears_wayland`) | 61–86 FPS | **113–119.5 FPS** |
+| Commit-to-presentation latency (frame callback) | 15.76 ms | **8.14 ms** |
+| Presentation-paced 3 ms client (with another app animating) | 0% in 1 vblank | **77–82% in 1 vblank** |
+| Main-thread stalls ≥ 8 ms (`native` / `cross` / `shm`) | 6 / 9 / 584 | **0 / 0 / 0** |
+| Thunderbolt bandwidth in native workload | 574 MB/s (noise) | **3–6 MB/s** |
+| eGPU VRAM usage when output disabled (AI Mode) | ~400+ MiB | **0 MiB** |
 
 ---
 
-## Estrutura do Repositório
+## Key Architectural Changes
 
-| Caminho | O que contém |
+1. **Aquamarine (`c271bcc`, 6 files, 71 KB):** native per-GPU swapchains (`setNativeComposition`), secondary-GPU Direct Scanout (`directScanoutFB`), hardware cursors via `dumbAllocator`, multi-backend `CDRMBufferAttachment`, partial damage blit, and non-blocking HDR/colorspace atomic commits.
+2. **Per-GPU EGL & Cross-GPU Copy (`Hyprland`):** independent `CGLDeviceContext` per GPU with `WP<CGLDeviceContext>` lifetime safety on `CGLFramebuffer`/`CGLRenderbuffer`, direct cross-GPU `LINEAR` import via `GL_TEXTURE_EXTERNAL_OES`, 1 `CGLForeignTexture` per surface+GPU (`retarget()` + `tryPushZeroCopy()` on commit), async `GLVulkanCopy` (4090 → AMD) with 6-entry `VkImage` cache, and backpressured frame callbacks with 50 ms cap.
+3. **120 Hz Frame Pacing:** `wp_commit_timing` early-release for timestamps due on the upcoming vblank (unblocking NVIDIA `egl-wayland2` and Mesa from ~85 FPS to 119.5 FPS), hardware vblank phase-grid locking (filtering +0.3–1.0 ms NVIDIA flip jitter), and deadline-based `late_latch` v2 with a 64-commit adaptive window and 30-second self-protection circuit breaker.
+4. **SHM Optimization:** skips redundant primary-GPU uploads for secondary-only SHM surfaces while keeping `m_current.texture` non-null, plus 1 s `deviceLastSeen` tracking to avoid synchronous `copyTextureTo` fallbacks.
+
+---
+
+## Repository Layout
+
+| Path | Description |
 |---|---|
-| [`wiki/index.html`](wiki/index.html) | **Wiki interativa de engenharia** (tema escuro, offline): explorador da hierarquia em 6 camadas, ciclo de 8,33 ms em SVG, 3 caminhos de frame e guia operacional |
-| [`patches/aquamarine-0.16.0-multigpu-scanout-direto.patch`](patches/aquamarine-0.16.0-multigpu-scanout-direto.patch) | Patch limpo de **6 arquivos (71 KB)** contra `aquamarine v0.16.0` (swapchain nativo per-GPU, `directScanoutFB`, cursor HW em GPU secundária, cópia parcial) |
-| [`patches/hyprland-0.57.2-multigpu-v6.patch`](patches/hyprland-0.57.2-multigpu-v6.patch) | Patch completo contra `Hyprland v0.57.2` (composição per-GPU, `linux-dmabuf` v6, `GLForeignTexture` + `GLVulkanCopy`, `late_latch` v2, `CommitTiming`, grade de vblank, circuit breaker) |
-| [`teste/`](teste/) | `regressao-real.sh` (mediana de 3 runs em workspaces isolados), `medir-ritmo.sh`, `promover-build.sh` (congelamento de libs + links atômicos) e `sessao-multigpu.sh` (rollback automático) |
-| [`experimentos/`](experimentos/) | Código-fonte das sondas em C/C++ (`sonda_pres`, `sonda_lat`, `sonda_dmabuf`, `sonda_vk_dmabuf`, `sonda_scissor`) e `compilar-sondas.sh` |
-| [`medicoes.txt`](medicoes.txt) | Histórico de medições reproduzíveis por commit |
-| [`ARQUITETURA_MULTIGPU.md`](ARQUITETURA_MULTIGPU.md) | Documentação técnica detalhada da arquitetura |
+| [`wiki/index.html`](wiki/index.html) | **Interactive Engineering Wiki** (dark theme, zero external dependencies): clickable 6-layer system hierarchy, 8.33 ms vblank timeline SVG, 3 frame-path tabs, benchmarks, operational cookbook, and upstream breakdown |
+| [`patches/aquamarine-0.16.0-multigpu-scanout-direto.patch`](patches/aquamarine-0.16.0-multigpu-scanout-direto.patch) | Clean 6-file patch against `aquamarine v0.16.0` |
+| [`patches/hyprland-0.57.2-multigpu-v6.patch`](patches/hyprland-0.57.2-multigpu-v6.patch) | Full patch against `Hyprland v0.57.2` |
+| [`teste/`](teste/) | `regressao-real.sh` (median of 3 runs on isolated empty workspaces), `medir-ritmo.sh` (1-vblank rhythm matrix), `promover-build.sh` (atomic promotion + volatile `.so` bundling), and `sessao-multigpu.sh` (automatic crash rollback) |
+| [`experimentos/`](experimentos/) | C/C++ Wayland & DRM/Vulkan diagnostic probes (`sonda_pres`, `sonda_lat`, `sonda_dmabuf`, `sonda_vk_dmabuf`, `sonda_scissor`) |
+| [`medicoes.txt`](medicoes.txt) | Per-commit regression log |
 
 ---
 
-## Como Aplicar e Compilar
+## Quick Build & Apply
 
 ```bash
-# 1. Clonar bases exatas
+# 1. Clone exact upstream tags
 git clone --branch v0.16.0 https://github.com/hyprwm/aquamarine.git aquamarine-0.16.0
 git clone --branch v0.57.2 https://github.com/hyprwm/Hyprland.git Hyprland-0.57.2
 
-# 2. Aplicar os patches
+# 2. Apply patches
 git -C aquamarine-0.16.0 apply ../patches/aquamarine-0.16.0-multigpu-scanout-direto.patch
 git -C Hyprland-0.57.2 apply ../patches/hyprland-0.57.2-multigpu-v6.patch
 
-# 3. Compilar e instalar Aquamarine em prefixo local (não toca em /usr)
+# 3. Build & install Aquamarine into a local prefix (leaves /usr untouched)
 P="$PWD/prefix"
 cmake -S aquamarine-0.16.0 -B aquamarine-0.16.0/build -G Ninja -DCMAKE_INSTALL_PREFIX="$P"
 cmake --build aquamarine-0.16.0/build -j8 && cmake --install aquamarine-0.16.0/build
 
-# 4. Compilar Hyprland apontando RPATH para prefix/lib
+# 4. Build Hyprland with RPATH pointing to prefix/lib
 PKG_CONFIG_PATH="$P/lib/pkgconfig:$P/share/pkgconfig" \
 cmake -S Hyprland-0.57.2 -B Hyprland-0.57.2/build -G Ninja \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX="$P" \
@@ -66,21 +74,23 @@ cmake -S Hyprland-0.57.2 -B Hyprland-0.57.2/build -G Ninja \
   -DPython3_EXECUTABLE=/usr/bin/python3
 cmake --build Hyprland-0.57.2/build -j12
 
-# 5. Promover build e congelar libs voláteis (imune ao pacman -Syu)
+# 5. Promote binary & freeze volatile shared libraries (rolling-release safe)
 ./teste/promover-build.sh
 ```
 
 ---
 
-## Chaves de A/B em Tempo Real (sem reiniciar o Hyprland)
+## Live Runtime A/B Toggles (No Session Restart)
+
+Features can be toggled live (polled every 500 ms via `stat`):
 
 ```bash
-echo "late_latch" > /tmp/hypr-pergpu-disable   # desliga recurso ao vivo (poll 500 ms)
-rm -f /tmp/hypr-pergpu-disable                 # religa tudo
+echo "late_latch" > /tmp/hypr-pergpu-disable   # disable live
+rm -f /tmp/hypr-pergpu-disable                 # re-enable all
 ```
 
-Flags suportadas: `late_latch`, `backpressure`, `direct_linear`, `async_zc`, `vulkan_copy`, `feedback2a`, `async_pbo`, `priority_120hz`, `rtkit`.
+Supported flags: `late_latch`, `backpressure`, `direct_linear`, `async_zc`, `vulkan_copy`, `feedback2a`, `async_pbo`, `priority_120hz`, `rtkit`.
 
-## Licença
+## License
 
-Os patches seguem a licença **BSD-3-Clause** dos projetos originais Hyprland e Aquamarine.
+Patches follow the **BSD-3-Clause** license of upstream Hyprland and Aquamarine.
