@@ -1,3 +1,36 @@
+diff --git a/include/aquamarine/backend/Backend.hpp b/include/aquamarine/backend/Backend.hpp
+index bd55c7c..386bd39 100644
+--- a/include/aquamarine/backend/Backend.hpp
++++ b/include/aquamarine/backend/Backend.hpp
+@@ -147,16 +147,18 @@ namespace Aquamarine {
+         void onNewGpu(std::string path);
+ 
+         struct {
+-            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<IOutput>>     newOutput;
+-            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<IPointer>>    newPointer;
+-            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<IKeyboard>>   newKeyboard;
+-            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<ITouch>>      newTouch;
+-            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<ISwitch>>     newSwitch;
+-            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<ITablet>>     newTablet;
+-            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<ITabletTool>> newTabletTool;
+-            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<ITabletPad>>  newTabletPad;
+-
+-            Hyprutils::Signal::CSignalT<>                                               pollFDsChanged;
++            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<IOutput>>                newOutput;
++            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<IPointer>>               newPointer;
++            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<IKeyboard>>              newKeyboard;
++            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<ITouch>>                 newTouch;
++            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<ISwitch>>                newSwitch;
++            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<ITablet>>                newTablet;
++            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<ITabletTool>>            newTabletTool;
++            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<ITabletPad>>             newTabletPad;
++
++            Hyprutils::Signal::CSignalT<>                                                          pollFDsChanged;
++            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<IBackendImplementation>> gpuAdded;
++            Hyprutils::Signal::CSignalT<Hyprutils::Memory::CSharedPointer<IBackendImplementation>> gpuRemoved;
+         } events;
+ 
+         Hyprutils::Memory::CSharedPointer<IAllocator> primaryAllocator;
 diff --git a/include/aquamarine/backend/DRM.hpp b/include/aquamarine/backend/DRM.hpp
 index 25e27da..edfe997 100644
 --- a/include/aquamarine/backend/DRM.hpp
@@ -165,8 +198,47 @@ index 25e27da..edfe997 100644
          friend class CBackend;
          friend class CDRMFB;
          friend class CDRMFBAttachment;
+diff --git a/src/backend/Backend.cpp b/src/backend/Backend.cpp
+index dbd7147..3829ed0 100644
+--- a/src/backend/Backend.cpp
++++ b/src/backend/Backend.cpp
+@@ -305,6 +305,16 @@ void Aquamarine::CBackend::dispatchIdle() {
+ }
+ 
+ void Aquamarine::CBackend::onNewGpu(std::string path) {
++    for (const auto& impl : implementations) {
++        if (impl->type() != Aquamarine::AQ_BACKEND_DRM)
++            continue;
++        auto* drm = static_cast<Aquamarine::CDRMBackend*>(impl.get());
++        if (drm->gpu && drm->gpu->path == path) {
++            log(AQ_LOG_DEBUG, std::format("DRM Backend for {} already exists, skipping duplicate add", path));
++            return;
++        }
++    }
++
+     const auto primary    = std::ranges::find_if(implementations, [](SP<IBackendImplementation> value) { return value->type() == Aquamarine::AQ_BACKEND_DRM; });
+     const auto primaryDrm = primary != implementations.end() ? ((Aquamarine::CDRMBackend*)(*primary).get())->self.lock() : nullptr;
+ 
+@@ -315,13 +325,16 @@ void Aquamarine::CBackend::onNewGpu(std::string path) {
+     }
+     if (!ref->start()) {
+         log(AQ_LOG_ERROR, std::format("Couldn't start DRM Backend for device {}", path));
++        if (session && ref->gpu)
++            std::erase(session->sessionDevices, ref->gpu);
+         return;
+     }
+ 
+     implementations.emplace_back(ref);
+     events.pollFDsChanged.emit();
+ 
+-    ref->onReady();        // Renderer created here
++    ref->onReady(); // Renderer created here
++    events.gpuAdded.emit(ref);
+     ref->recheckOutputs(); // Now we can recheck outputs
+ }
+ 
 diff --git a/src/backend/drm/DRM.cpp b/src/backend/drm/DRM.cpp
-index 688ed97..d075419 100644
+index 688ed97..0cb0b02 100644
 --- a/src/backend/drm/DRM.cpp
 +++ b/src/backend/drm/DRM.cpp
 @@ -11,7 +11,9 @@
@@ -312,7 +384,21 @@ index 688ed97..d075419 100644
      listeners.sessionActivate = backend->session->events.changeActive.listen([this] {
          if (backend->session->active) {
              // session got activated, we need to restore
-@@ -399,7 +518,11 @@ bool Aquamarine::CDRMBackend::initCommitThread() {
+@@ -262,6 +381,13 @@ SP<CDRMBackend> Aquamarine::CDRMBackend::fromGpu(std::string path, SP<CBackend>
+         return nullptr;
+     }
+ 
++    if (backend->session && backend->session->udevHandle) {
++        if (auto* udevDev = udev_device_new_from_devnum(backend->session->udevHandle, 'c', gpu->dev)) {
++            gpu->resolveMatchingRenderNode(udevDev);
++            udev_device_unref(udevDev);
++        }
++    }
++
+     auto drmBackend  = SP<CDRMBackend>(new CDRMBackend(backend));
+     drmBackend->self = drmBackend;
+ 
+@@ -399,7 +525,11 @@ bool Aquamarine::CDRMBackend::initCommitThread() {
      if (commitThread)
          return true;
  
@@ -325,7 +411,7 @@ index 688ed97..d075419 100644
      return !!commitThread;
  }
  
-@@ -458,8 +581,12 @@ bool Aquamarine::CDRMBackend::pauseCommitQueue(uint64_t queueKey) {
+@@ -458,8 +588,12 @@ bool Aquamarine::CDRMBackend::pauseCommitQueue(uint64_t queueKey) {
      if (!commitThread)
          return true;
  
@@ -340,7 +426,7 @@ index 688ed97..d075419 100644
  
      dispatchCommitResults();
      return true;
-@@ -519,6 +646,13 @@ void Aquamarine::CDRMBackend::dispatchCommitResults() {
+@@ -519,6 +653,13 @@ void Aquamarine::CDRMBackend::dispatchCommitResults() {
              data->mgpuAcquired = false;
          atomicImpl->finalizeAsync(*data->request, data->connector, data->commitData, SUBMITTED);
  
@@ -354,7 +440,7 @@ index 688ed97..d075419 100644
          const auto OUTPUT    = data->output;
          const auto CONNECTOR = data->connector;
          const auto CRTC      = CONNECTOR ? CONNECTOR->crtc : nullptr;
-@@ -859,6 +993,96 @@ bool Aquamarine::CDRMBackend::shouldBlit() {
+@@ -859,6 +1000,96 @@ bool Aquamarine::CDRMBackend::shouldBlit() {
      return primary && rendererRequired;
  }
  
@@ -451,7 +537,40 @@ index 688ed97..d075419 100644
  bool Aquamarine::CDRMBackend::initMgpu() {
      if (!rendererRequired)
          return true;
-@@ -2168,8 +2392,24 @@ bool Aquamarine::SDRMConnector::commitState(SDRMConnectorCommitData& data) {
+@@ -1145,8 +1376,30 @@ bool Aquamarine::CDRMBackend::registerGPU(SP<CSessionDevice> gpu_, SP<CDRMBacken
+     });
+ 
+     listeners.gpuRemove = gpu->events.remove.listen([this] {
+-        std::erase_if(backend->implementations, [this](const auto& impl) { return impl->drmFD() == this->drmFD(); });
+-        backend->events.pollFDsChanged.emit();
++        auto keepAlive = self.lock();
++        auto aqBackend = backend.lock();
++        if (!aqBackend)
++            return;
++
++        aqBackend->log(AQ_LOG_DEBUG, std::format("drm: Removing GPU backend {}", gpuName));
++
++        stopCommitThread();
++
++        for (auto& conn : connectors) {
++            if (conn)
++                conn->disconnect();
++        }
++        connectors.clear();
++
++        if (rendererState.allocator)
++            rendererState.allocator->destroyBuffers();
++        rendererState.renderer.reset();
++        rendererState.allocator.reset();
++
++        std::erase_if(aqBackend->implementations, [this](const auto& impl) { return impl.get() == this; });
++        aqBackend->events.pollFDsChanged.emit();
++        if (keepAlive)
++            aqBackend->events.gpuRemoved.emit(keepAlive);
+     });
+ 
+     return true;
+@@ -2168,8 +2421,24 @@ bool Aquamarine::SDRMConnector::commitState(SDRMConnectorCommitData& data) {
      if (status != DRM_MODE_CONNECTED || !output)
          return false;
  
@@ -476,7 +595,7 @@ index 688ed97..d075419 100644
      if (ok && !data.test) {
          output->state->internalState.drmFormat = data.outputState.drmFormat;
          if (data.committed & COutputState::AQ_OUTPUT_STATE_EXPLICIT_OUT_FENCE)
-@@ -2344,6 +2584,22 @@ Aquamarine::CDRMOutput::~CDRMOutput() {
+@@ -2344,6 +2613,22 @@ Aquamarine::CDRMOutput::~CDRMOutput() {
  void Aquamarine::CDRMOutput::releaseMgpuResources() {
      mgpu.swapchain.reset();
      mgpu.cursorSwapchain.reset();
@@ -499,7 +618,7 @@ index 688ed97..d075419 100644
  
      if (swapchain) {
          auto options   = swapchain->currentOptions();
-@@ -2387,6 +2643,94 @@ void Aquamarine::CDRMOutput::setCursorVisible(bool visible) {
+@@ -2387,6 +2672,94 @@ void Aquamarine::CDRMOutput::setCursorVisible(bool visible) {
      scheduleFrame(AQ_SCHEDULE_CURSOR_VISIBLE);
  }
  
@@ -594,7 +713,7 @@ index 688ed97..d075419 100644
  bool Aquamarine::CDRMOutput::prepareAsyncCommitData(const COutputState::CSnapshot& snapshot, SDRMConnectorCommitData& data, Hyprutils::OS::CFileDescriptor& mgpuFence,
                                                      bool& mgpuAcquired, bool& requiresSync) {
      const auto& STATE = snapshot.state();
-@@ -2397,7 +2741,16 @@ bool Aquamarine::CDRMOutput::prepareAsyncCommitData(const COutputState::CSnapsho
+@@ -2397,7 +2770,16 @@ bool Aquamarine::CDRMOutput::prepareAsyncCommitData(const COutputState::CSnapsho
      data.cursorVisible = cursorVisible;
  
      SP<CDRMFB> drmFB;
@@ -612,7 +731,7 @@ index 688ed97..d075419 100644
          if (!backend->rendererState.renderer) {
              backend->log(AQ_LOG_DEBUG, "drm: No renderer attached to backend when required for asynchronous blitting, initializing");
              if (!backend->initMgpu() || !backend->rendererState.renderer || !backend->rendererState.allocator) {
-@@ -2443,12 +2796,16 @@ bool Aquamarine::CDRMOutput::prepareAsyncCommitData(const COutputState::CSnapsho
+@@ -2443,12 +2825,16 @@ bool Aquamarine::CDRMOutput::prepareAsyncCommitData(const COutputState::CSnapsho
          SP<CDRMRenderer> primaryRenderer;
          if (backend->primary)
              primaryRenderer = backend->primary->rendererState.renderer;
@@ -630,7 +749,7 @@ index 688ed97..d075419 100644
  
          static const bool NO_EXPLICIT = envEnabled("AQ_MGPU_NO_EXPLICIT");
          if (!BLIT.syncFD || NO_EXPLICIT || !supportsExplicit) {
-@@ -2466,7 +2823,7 @@ bool Aquamarine::CDRMOutput::prepareAsyncCommitData(const COutputState::CSnapsho
+@@ -2466,7 +2852,7 @@ bool Aquamarine::CDRMOutput::prepareAsyncCommitData(const COutputState::CSnapsho
          data.outputState.explicitInFence = mgpuFence.get();
  
          drmFB = CDRMFB::create(NEW_BUFFER, backend, nullptr);
@@ -639,7 +758,7 @@ index 688ed97..d075419 100644
          drmFB = CDRMFB::create(STATE.buffer, backend, nullptr);
  
      if (!drmFB && backend->driver == AQ_BACKEND_GPU_DRIVER_EVDI) {
-@@ -2590,7 +2947,20 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
+@@ -2590,7 +2976,20 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
      // which may result in some glitches
      const bool NEEDS_RECONFIG = SNAPSHOT.needsReconfig();
  
@@ -661,7 +780,7 @@ index 688ed97..d075419 100644
  
      const auto MODE = STATE.mode ? STATE.mode : STATE.customMode;
  
-@@ -2600,7 +2970,7 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
+@@ -2600,7 +2999,7 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
      uint32_t flags = 0;
  
      if (!onlyTest) {
@@ -670,7 +789,7 @@ index 688ed97..d075419 100644
              if (STATE.enabled)
                  backend->backend->log(AQ_LOG_DEBUG,
                                        std::format("drm: Modesetting {} with {}x{}@{:.2f}Hz", name, (int)MODE->pixelSize.x, (int)MODE->pixelSize.y, MODE->refreshRate / 1000.F));
-@@ -2608,15 +2978,41 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
+@@ -2608,15 +3007,41 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
                  backend->backend->log(AQ_LOG_DEBUG, std::format("drm: Disabling output {}", name));
          }
  
@@ -718,7 +837,7 @@ index 688ed97..d075419 100644
              backend->backend->log(AQ_LOG_ERROR, "drm: Cannot commit when a page-flip is awaiting");
              return false;
          }
-@@ -2627,8 +3023,9 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
+@@ -2627,8 +3052,9 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
              flags |= DRM_MODE_PAGE_FLIP_ASYNC;
      }
  
@@ -730,7 +849,7 @@ index 688ed97..d075419 100644
          return true;
  
      SDRMConnectorCommitData data;
-@@ -2639,7 +3036,7 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
+@@ -2639,7 +3065,7 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
  
      // A commit that carries no new buffer has nothing to blit: STATE.buffer is the one we already copied
      SP<CDRMFB> blittedFB;
@@ -739,7 +858,7 @@ index 688ed97..d075419 100644
          const auto& LAST = connector->crtc->primary->back ? connector->crtc->primary->back : connector->crtc->primary->front;
          if (LAST && !LAST->dead)
              blittedFB = LAST;
-@@ -2677,9 +3074,17 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
+@@ -2677,9 +3103,17 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
  
          SP<CDRMFB> drmFB;
  
@@ -759,7 +878,7 @@ index 688ed97..d075419 100644
              if (!backend->rendererState.renderer) {
                  backend->backend->log(AQ_LOG_DEBUG, "drm: No renderer attached to backend when required for blitting, initializing");
                  if (!backend->initMgpu() || !backend->rendererState.renderer || !backend->rendererState.allocator) {
-@@ -2697,12 +3102,17 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
+@@ -2697,12 +3131,17 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
              SP<Aquamarine::CDRMRenderer> primaryRenderer;
              if (backend->primary)
                  primaryRenderer = backend->primary->rendererState.renderer;
@@ -779,7 +898,7 @@ index 688ed97..d075419 100644
  
              // replace the explicit in fence if the blitting backend returned one, otherwise discard old. Passed fence from the client is wrong.
              // if the commit doesn't have an explicit fence, don't use the one we created, just fallback to implicit
-@@ -2721,8 +3131,7 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
+@@ -2721,8 +3160,7 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
  
              if (!drmFB && EVDI && backend->dumbAllocator) {
                  if (!backend->cpuCopyFallback) {
@@ -789,7 +908,7 @@ index 688ed97..d075419 100644
                      backend->cpuCopyFallback = true;
                  }
  
-@@ -2800,7 +3209,7 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
+@@ -2800,7 +3238,7 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
          data.hdrMetadata = STATE.hdrMetadata;
  
      data.blocking  = BLOCKING || formatMismatch;
@@ -798,7 +917,7 @@ index 688ed97..d075419 100644
      data.flags     = flags;
      data.test      = onlyTest;
      data.enabled   = STATE.enabled;
-@@ -2834,6 +3243,31 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
+@@ -2834,6 +3272,31 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
      if (shouldSubmitCTM(connector, STATE, data.modeset))
          data.ctm = STATE.ctm;
  
@@ -830,7 +949,7 @@ index 688ed97..d075419 100644
      bool ok = connector->commitState(data);
  
      // a buffer acquired only to validate/attempt the modeset isn't consumed by the
-@@ -2841,12 +3275,12 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
+@@ -2841,12 +3304,12 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
      if (acquiredModesetBuffer && (onlyTest || !ok))
          swapchain->rollback();
  
@@ -847,7 +966,7 @@ index 688ed97..d075419 100644
          ok            = connector->commitState(data);
  
          if (!ok)
-@@ -2895,6 +3329,8 @@ SP<IBackendImplementation> Aquamarine::CDRMOutput::getBackend() {
+@@ -2895,6 +3358,8 @@ SP<IBackendImplementation> Aquamarine::CDRMOutput::getBackend() {
  }
  
  bool Aquamarine::CDRMOutput::setCursor(SP<IBuffer> buffer, const Vector2D& hotspot) {
@@ -856,7 +975,7 @@ index 688ed97..d075419 100644
      if (!connector->crtc)
          return false;
  
-@@ -2902,98 +3338,240 @@ bool Aquamarine::CDRMOutput::setCursor(SP<IBuffer> buffer, const Vector2D& hotsp
+@@ -2902,98 +3367,240 @@ bool Aquamarine::CDRMOutput::setCursor(SP<IBuffer> buffer, const Vector2D& hotsp
      if (!buffer && !cursorVisible)
          return true;
  
@@ -870,7 +989,9 @@ index 688ed97..d075419 100644
 +        scheduleFrame(AQ_SCHEDULE_CURSOR_SHAPE);
 +        return true;
 +    }
-+
+ 
+-        if (!buffer->good()) {
+-            backend->backend->log(AQ_LOG_ERROR, "drm: bad buffer passed to setCursor");
 +    auto bufferType = buffer->type();
 +
 +    if (!buffer->good()) {
@@ -897,9 +1018,7 @@ index 688ed97..d075419 100644
 +    SP<CDRMFB> fb;
 +    bool       isNew     = false;
 +    bool       unchanged = false; // nothing to upload, commit or schedule: the plane gets this image already
- 
--        if (!buffer->good()) {
--            backend->backend->log(AQ_LOG_ERROR, "drm: bad buffer passed to setCursor");
++
 +    if (backend->primary && (buffer->caps() & BUFFER_CAPABILITY_DATAPTR)) {
 +        // If the consumer already allocated a CPU-mappable cursor buffer on this GPU (e.g.
 +        // via this backend's dumbAllocator when cursor:use_cpu_buffer = 1), scan it out as-is.
@@ -1051,9 +1170,7 @@ index 688ed97..d075419 100644
 +                }
              }
 +            dst->endDataPtr();
- 
--            auto NEWAQBUF = mgpu.cursorSwapchain->next(nullptr);
--            if (!NEWAQBUF) {
++
 +            auto newFB = CDRMFB::create(dst, backend, &isNew); // will return attachment if present
 +            if (!newFB)
 +                return nullptr;
@@ -1066,7 +1183,9 @@ index 688ed97..d075419 100644
 +        };
 +
 +        bool cpuCopy = mgpu.cursorSwapchain->getAllocator() == backend->dumbAllocator;
-+
+ 
+-            auto NEWAQBUF = mgpu.cursorSwapchain->next(nullptr);
+-            if (!NEWAQBUF) {
 +        if (!cpuCopy) {
 +            auto dst = nextFreeCursorBuffer();
 +            if (!dst) {
@@ -1154,7 +1273,7 @@ index 688ed97..d075419 100644
      scheduleFrame(AQ_SCHEDULE_CURSOR_SHAPE);
      return true;
  }
-@@ -3153,8 +3731,11 @@ Aquamarine::IOutput::SCommitSubmission Aquamarine::CDRMOutput::commitAsync(const
+@@ -3153,8 +3760,11 @@ Aquamarine::IOutput::SCommitSubmission Aquamarine::CDRMOutput::commitAsync(const
          return {.error = ENOTSUP};
      if (STATE.presentationMode == AQ_OUTPUT_PRESENTATION_IMMEDIATE && !(CAPABILITIES & AQ_OUTPUT_COMMIT_CAPABILITY_TEARING))
          return {.error = ENOTSUP};
@@ -1167,7 +1286,7 @@ index 688ed97..d075419 100644
  
      SDRMConnectorCommitData        data;
      Hyprutils::OS::CFileDescriptor mgpuFence;
-@@ -3229,6 +3810,10 @@ Aquamarine::IOutput::SCommitSubmission Aquamarine::CDRMOutput::commitAsync(const
+@@ -3229,6 +3839,10 @@ Aquamarine::IOutput::SCommitSubmission Aquamarine::CDRMOutput::commitAsync(const
      const bool TEARING = asyncDataPtr->commitData.flags & DRM_MODE_PAGE_FLIP_ASYNC;
      connector->crtc->armPageFlip(connector, TEARING, asyncDataPtr->flipID, *COMMIT_ID, false);
      pendingAsyncCommit = *COMMIT_ID;
@@ -1178,7 +1297,7 @@ index 688ed97..d075419 100644
      connector->sched.onFrameSubmitted();
      state->consume(*asyncDataPtr->snapshot);
      lastCommitNoBuffer = false;
-@@ -3318,16 +3903,27 @@ Aquamarine::CDRMOutput::CDRMOutput(const std::string& name_, Hyprutils::Memory::
+@@ -3318,16 +3932,27 @@ Aquamarine::CDRMOutput::CDRMOutput(const std::string& name_, Hyprutils::Memory::
      rescheduleListener = connector->sched.rescheduleNeeded.listen([this]() { scheduleFrame(AQ_SCHEDULE_NEEDS_FRAME); });
  }
  
@@ -1210,7 +1329,7 @@ index 688ed97..d075419 100644
      }
  
      if (fb) {
-@@ -3336,17 +3932,21 @@ SP<CDRMFB> Aquamarine::CDRMFB::create(SP<IBuffer> buffer_, Hyprutils::Memory::CW
+@@ -3336,17 +3961,21 @@ SP<CDRMFB> Aquamarine::CDRMFB::create(SP<IBuffer> buffer_, Hyprutils::Memory::CW
          return fb;
      }
  
@@ -1235,7 +1354,7 @@ index 688ed97..d075419 100644
      import();
  }
  
-@@ -3378,7 +3978,8 @@ void Aquamarine::CDRMFB::import() {
+@@ -3378,7 +4007,8 @@ void Aquamarine::CDRMFB::import() {
  
      if (!id) {
          backend->backend->log(AQ_LOG_ERROR, "drm: Failed to submit a buffer to KMS");

@@ -1,5 +1,5 @@
 diff --git a/src/Compositor.cpp b/src/Compositor.cpp
-index 63a5d77..344ffb1 100644
+index 63a5d77..c545906 100644
 --- a/src/Compositor.cpp
 +++ b/src/Compositor.cpp
 @@ -1,5 +1,8 @@
@@ -11,7 +11,47 @@ index 63a5d77..344ffb1 100644
  #include "helpers/MiscFunctions.hpp"
  #include "render/decorations/DecorationPositioner.hpp"
  #include "config/supplementary/executor/Executor.hpp"
-@@ -791,9 +794,69 @@ void CCompositor::removeLockFile() {
+@@ -52,6 +55,8 @@
+ #include "managers/XWaylandManager.hpp"
+ 
+ #include "config/ConfigManager.hpp"
++#include "helpers/Drm.hpp"
++#include "protocols/LinuxDMABUF.hpp"
+ #include "render/OpenGL.hpp"
+ #include "managers/input/InputManager.hpp"
+ #include "animation/AnimationManager.hpp"
+@@ -468,6 +473,30 @@ void CCompositor::initAllSignals() {
+             pendingOutputs.emplace_back(output);
+     });
+ 
++    m_aqBackend->events.gpuAdded.listenStatic([this](const SP<Aquamarine::IBackendImplementation>& impl) {
++        if (!impl || impl->type() != Aquamarine::AQ_BACKEND_DRM)
++            return;
++        const int  FD  = impl->drmRenderNodeFD() >= 0 ? impl->drmRenderNodeFD() : impl->drmFD();
++        const auto DEV = FD >= 0 ? DRM::devIDFromFD(FD) : std::nullopt;
++        LOG(Log::INFO, "Hotplugged secondary DRM GPU (fd {}, dev {:x})", FD, DEV.value_or(0));
++        if (g_pHyprOpenGL && DEV)
++            g_pHyprOpenGL->onGpuAdded(*DEV);
++        if (m_initialized && PROTO::linuxDma)
++            PROTO::linuxDma->onGpuTopologyChanged();
++    });
++
++    m_aqBackend->events.gpuRemoved.listenStatic([this](const SP<Aquamarine::IBackendImplementation>& impl) {
++        if (!impl || impl->type() != Aquamarine::AQ_BACKEND_DRM)
++            return;
++        const int  FD  = impl->drmRenderNodeFD() >= 0 ? impl->drmRenderNodeFD() : impl->drmFD();
++        const auto DEV = FD >= 0 ? DRM::devIDFromFD(FD) : std::nullopt;
++        LOG(Log::WARN, "Removed secondary DRM GPU (fd {}, dev {:x}) — tearing down GPU resources", FD, DEV.value_or(0));
++        if (g_pHyprOpenGL && DEV)
++            g_pHyprOpenGL->destroyDevice(*DEV, true);
++        if (m_initialized && PROTO::linuxDma)
++            PROTO::linuxDma->onGpuTopologyChanged(DEV.value_or(0));
++    });
++
+     m_aqBackend->events.newPointer.listenStatic([](const SP<Aquamarine::IPointer>& dev) {
+         LOG(Log::DEBUG, "New aquamarine pointer with name {}", dev->getName());
+         g_pInputManager->newMouse(dev);
+@@ -791,9 +820,69 @@ void CCompositor::removeLockFile() {
          std::filesystem::remove(PATH);
  }
  
@@ -820,7 +860,7 @@ index 7775fca..14f7475 100644
  
      if (m_resources->m_imageDescription != DESC)
 diff --git a/src/output/Monitor.hpp b/src/output/Monitor.hpp
-index c37e48c..e3605a3 100644
+index c37e48c..e83c478 100644
 --- a/src/output/Monitor.hpp
 +++ b/src/output/Monitor.hpp
 @@ -105,7 +105,8 @@ namespace Monitor {
@@ -842,6 +882,16 @@ index c37e48c..e3605a3 100644
  
          // mirroring
          PHLMONITORREF              m_mirrorOf;
+@@ -385,6 +388,9 @@ namespace Monitor {
+         bool                                useFP16();
+         NColorManagement::PImageDescription workBufferImageDescription();
+         WP<Monitor::CMonitorResources>      resources();
++        void                                resetResources() {
++            m_resources.reset();
++        }
+ 
+       private:
+         void                updateMatrix();
 diff --git a/src/output/MonitorFrameScheduler.cpp b/src/output/MonitorFrameScheduler.cpp
 index 7c76e17..faae5b2 100644
 --- a/src/output/MonitorFrameScheduler.cpp
@@ -2884,7 +2934,7 @@ index 4b0f92a..07667f6 100644
          .size = sizeof(device),
          .data = sc<void*>(&device),
 diff --git a/src/protocols/LinuxDMABUF.cpp b/src/protocols/LinuxDMABUF.cpp
-index 35bbb4a..4bc46be 100644
+index 35bbb4a..e7f7e6d 100644
 --- a/src/protocols/LinuxDMABUF.cpp
 +++ b/src/protocols/LinuxDMABUF.cpp
 @@ -14,8 +14,15 @@
@@ -3559,7 +3609,8 @@ index 35bbb4a..4bc46be 100644
 +        m_secondarySettleTimer.reset();
 +    }
 +}
-+
+ 
+-    m_lastFeedbackWasScanout = false;
 +void CLinuxDMABUFFeedbackResource::cancelPrimarySettleTimer() {
 +    if (m_primarySettleTimer && m_primarySettleTimer->armed())
 +        m_primarySettleTimer->updateTimeout(std::nullopt);
@@ -3681,8 +3732,7 @@ index 35bbb4a..4bc46be 100644
 +                if (ELAPSED < COOLDOWN_MS)
 +                    delay = std::max(delay, COOLDOWN_MS - ELAPSED);
 +            }
- 
--    m_lastFeedbackWasScanout = false;
++
 +            if (!m_primarySettleTimer) {
 +                m_primarySettleTimer = makeShared<CEventLoopTimer>(
 +                    std::nullopt,
@@ -3785,7 +3835,20 @@ index 35bbb4a..4bc46be 100644
  
          drmDevice* device = nullptr;
          if (drmGetDeviceFromDevId(m_mainDevice, 0, &device) != 0) {
-@@ -556,20 +1132,38 @@ void CLinuxDMABufV1Protocol::resetFormatTable() {
+@@ -550,26 +1126,51 @@ CLinuxDMABufV1Protocol::CLinuxDMABufV1Protocol(const wl_interface* iface, const
+     });
+ }
+ 
++void CLinuxDMABufV1Protocol::onGpuTopologyChanged(dev_t removedDev) {
++    if (removedDev != 0) {
++        std::erase_if(m_clientPreferredSecondaryDevice, [&](const auto& entry) { return entry.second != 0 && sameDevice(entry.second, removedDev); });
++    }
++    resetFormatTable();
++}
++
+ void CLinuxDMABufV1Protocol::resetFormatTable() {
+     if (!m_formatTable)
+         return;
  
      LOG(Log::DEBUG, "Resetting format table");
  
@@ -3826,7 +3889,7 @@ index 35bbb4a..4bc46be 100644
                  continue;
              }
              if (auto w = Desktop::View::CWindow::fromView(HLSurface->view()); w)
-@@ -577,13 +1171,13 @@ void CLinuxDMABufV1Protocol::resetFormatTable() {
+@@ -577,13 +1178,13 @@ void CLinuxDMABufV1Protocol::resetFormatTable() {
                      mon = m->m_self.lock();
  
              if (!mon) {
@@ -3842,7 +3905,7 @@ index 35bbb4a..4bc46be 100644
          }
      }
  }
-@@ -599,7 +1193,11 @@ void CLinuxDMABufV1Protocol::bindManager(wl_client* client, void* data, uint32_t
+@@ -599,7 +1200,11 @@ void CLinuxDMABufV1Protocol::bindManager(wl_client* client, void* data, uint32_t
  }
  
  void CLinuxDMABufV1Protocol::destroyResource(CLinuxDMABUFResource* resource) {
@@ -3854,7 +3917,7 @@ index 35bbb4a..4bc46be 100644
  }
  
  void CLinuxDMABufV1Protocol::destroyResource(CLinuxDMABUFFeedbackResource* resource) {
-@@ -623,10 +1221,21 @@ void CLinuxDMABufV1Protocol::updateScanoutTranche(SP<CWLSurfaceResource> surface
+@@ -623,10 +1228,21 @@ void CLinuxDMABufV1Protocol::updateScanoutTranche(SP<CWLSurfaceResource> surface
      }
  }
  
@@ -3877,7 +3940,7 @@ index 35bbb4a..4bc46be 100644
          return;
      }
  
-@@ -640,27 +1249,214 @@ void CLinuxDMABUFFeedbackResource::sendScanoutFeedback(PHLMONITOR pMonitor) {
+@@ -640,27 +1256,214 @@ void CLinuxDMABUFFeedbackResource::sendScanoutFeedback(PHLMONITOR pMonitor) {
          return;
      }
  
@@ -3922,20 +3985,20 @@ index 35bbb4a..4bc46be 100644
 +dev_t CLinuxDMABufV1Protocol::getMainDevice() {
 +    return m_mainDevice;
 +}
-+
-+SDMABUFTranche CLinuxDMABufV1Protocol::monitorTranche(PHLMONITOR monitor) {
-+    const auto DEVICE = monitorDevice(monitor).value_or(m_mainDevice);
  
 -    LOG(Log::DEBUG, "updateScanoutTranche: sending a scanout tranche");
-+    // A monitor on another GPU is scanned out by that GPU. Buffers allocated for it can still be
-+    // sampled through it, by copying them to the renderer (see CDMABuffer), so v6 clients may pick
-+    // it as their sampling device and render straight into buffers that GPU can scan out.
-+    const bool SECONDARY_GPU = !sameDevice(DEVICE, m_mainDevice);
++SDMABUFTranche CLinuxDMABufV1Protocol::monitorTranche(PHLMONITOR monitor) {
++    const auto DEVICE = monitorDevice(monitor).value_or(m_mainDevice);
  
 -    auto            mainDevice = PROTO::linuxDma->m_mainDevice;
 -    struct wl_array deviceArr  = {
 -        .size = sizeof(mainDevice),
 -        .data = sc<void*>(&mainDevice),
++    // A monitor on another GPU is scanned out by that GPU. Buffers allocated for it can still be
++    // sampled through it, by copying them to the renderer (see CDMABuffer), so v6 clients may pick
++    // it as their sampling device and render straight into buffers that GPU can scan out.
++    const bool SECONDARY_GPU = !sameDevice(DEVICE, m_mainDevice);
++
 +    return SDMABUFTranche{
 +        .device  = DEVICE,
 +        .flags   = sc<uint32_t>(ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SCANOUT) | (SECONDARY_GPU ? sc<uint32_t>(ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SAMPLING) : 0U),
@@ -3963,15 +4026,15 @@ index 35bbb4a..4bc46be 100644
 +        auto       formats = BACKEND->getRenderableFormats();
 +        if (formats.empty())
 +            formats = BACKEND->getRenderFormats();
- 
--    m_lastFeedbackWasScanout = true;
++
 +        tranches.emplace_back(SDMABUFTranche{
 +            .device  = *DEVICE,
 +            .flags   = ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SAMPLING,
 +            .formats = std::move(formats),
 +        });
 +    }
-+
+ 
+-    m_lastFeedbackWasScanout = true;
 +    return tranches;
  }
  
@@ -4108,7 +4171,7 @@ index 35bbb4a..4bc46be 100644
 +    return m_importCheckFDs.emplace(*DEVICE, std::move(fd)).first->second.get();
  }
 diff --git a/src/protocols/LinuxDMABUF.hpp b/src/protocols/LinuxDMABUF.hpp
-index 0cd1ecd..da80736 100644
+index 0cd1ecd..51c5e7d 100644
 --- a/src/protocols/LinuxDMABUF.hpp
 +++ b/src/protocols/LinuxDMABUF.hpp
 @@ -12,12 +12,23 @@
@@ -4236,7 +4299,7 @@ index 0cd1ecd..da80736 100644
  
      friend class CLinuxDMABufV1Protocol;
  };
-@@ -109,24 +170,60 @@ class CLinuxDMABUFResource {
+@@ -109,24 +170,62 @@ class CLinuxDMABUFResource {
  
    private:
      UP<CZwpLinuxDmabufV1> m_resource;
@@ -4260,6 +4323,8 @@ index 0cd1ecd..da80736 100644
 +    // being composited on its own GPU (Aquamarine::CDRMOutput::setNativeComposition), which decides
 +    // what gets advertised.
 +    void resendFeedback();
++    // Called when a secondary DRM GPU is hotplugged or physically removed at runtime.
++    void onGpuTopologyChanged(dev_t removedDev = 0);
  
    private:
 -    void destroyResource(CLinuxDMABUFResource* resource);
@@ -4304,7 +4369,7 @@ index 0cd1ecd..da80736 100644
  
      //
      std::vector<UP<CLinuxDMABUFResource>>         m_managers;
-@@ -135,9 +232,11 @@ class CLinuxDMABufV1Protocol : public IWaylandProtocol {
+@@ -135,9 +234,11 @@ class CLinuxDMABufV1Protocol : public IWaylandProtocol {
      std::vector<UP<CLinuxDMABuffer>>              m_buffers;
  
      UP<CDMABUFFormatTable>                        m_formatTable;
@@ -5511,7 +5576,7 @@ index 430f238..1e30c1d 100644
          struct {
              bool fakeFrame            = false;
 diff --git a/src/render/GLRenderer.cpp b/src/render/GLRenderer.cpp
-index 17d8c38..64afd00 100644
+index 17d8c38..b888e5c 100644
 --- a/src/render/GLRenderer.cpp
 +++ b/src/render/GLRenderer.cpp
 @@ -26,8 +26,10 @@
@@ -5525,7 +5590,32 @@ index 17d8c38..64afd00 100644
  
  #include <cstdint>
  #include <ranges>
-@@ -116,6 +118,10 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
+@@ -92,10 +94,9 @@ bool CHyprGLRenderer::beginFullFakeRenderInternal(CRenderContext& ctx, PHLMONITO
+     RASSERT(fb, "Cannot render FULL_FAKE without a provided fb!");
+     bindFB(ctx, fb);
+     if (simple)
+-        g_pHyprOpenGL->beginSimple(ctx, pMonitor, damage, nullptr, fb);
++        return g_pHyprOpenGL->beginSimple(ctx, pMonitor, damage, nullptr, fb);
+     else
+         return g_pHyprOpenGL->begin(ctx, pMonitor, damage, fb);
+-    return true;
+ }
+ 
+ bool CHyprGLRenderer::beginRenderInternal(CRenderContext& ctx, PHLMONITOR pMonitor, CRegion& damage, bool simple) {
+@@ -103,11 +104,9 @@ bool CHyprGLRenderer::beginRenderInternal(CRenderContext& ctx, PHLMONITOR pMonit
+     ctx.m_currentRenderbuffer->bind();
+     ctx.m_data.currentFB = ctx.m_currentRenderbuffer->getFB();
+     if (simple)
+-        g_pHyprOpenGL->beginSimple(ctx, pMonitor, damage, ctx.m_currentRenderbuffer);
++        return g_pHyprOpenGL->beginSimple(ctx, pMonitor, damage, ctx.m_currentRenderbuffer);
+     else
+         return g_pHyprOpenGL->begin(ctx, pMonitor, damage);
+-
+-    return true;
+ }
+ 
+ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingDoneCallback) {
+@@ -116,6 +115,10 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
          return {};
      }
  
@@ -5536,7 +5626,7 @@ index 17d8c38..64afd00 100644
      bool              finished = false;
      const CScopeGuard cleanup([&] {
          if (!finished)
-@@ -126,10 +132,17 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
+@@ -126,10 +129,17 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
      const auto        mode               = m_context.m_mode;
      static auto       PNVIDIAANTIFLICKER = CConfigValue<Config::INTEGER>("opengl:nvidia_anti_flicker");
  
@@ -5556,7 +5646,7 @@ index 17d8c38..64afd00 100644
  
      SRenderResult result{
          .finalDamage = m_context.m_data.damage,
-@@ -138,10 +151,9 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
+@@ -138,10 +148,9 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
      if (mode == RENDER_MODE_NORMAL)
          PMONITOR->m_output->state->setBuffer(m_context.m_currentBuffer);
  
@@ -5570,7 +5660,7 @@ index 17d8c38..64afd00 100644
  
      // Callbacks may begin another render. Release this session before invoking them.
      finishRender();
-@@ -166,7 +178,10 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
+@@ -166,7 +175,10 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
          return result;
      }
  
@@ -5582,7 +5672,7 @@ index 17d8c38..64afd00 100644
      if LIKELY (eglSync && eglSync->isValid()) {
          auto       completionFD      = eglSync->fd().duplicate();
          const bool asyncReleaseReady = completionFD.isValid() && attachSurfaceBufferReleaseFences(completedBuffers, eglSync->fd());
-@@ -209,9 +224,10 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
+@@ -209,9 +221,10 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
  }
  
  void CHyprGLRenderer::abortRender() {
@@ -5594,7 +5684,7 @@ index 17d8c38..64afd00 100644
      IHyprRenderer::abortRender();
  }
  
-@@ -254,6 +270,28 @@ SP<ITexture> CHyprGLRenderer::createTexture(const Aquamarine::SDMABUFAttrs& attr
+@@ -254,6 +267,28 @@ SP<ITexture> CHyprGLRenderer::createTexture(const Aquamarine::SDMABUFAttrs& attr
      return makeShared<CGLTexture>(attrs, image, opaque);
  }
  
@@ -5652,7 +5742,7 @@ index ac00f5b..c3f3976 100644
          friend class CHyprOpenGLImpl;
      };
 diff --git a/src/render/OpenGL.cpp b/src/render/OpenGL.cpp
-index cb2801c..275bbcc 100644
+index cb2801c..5a65d0d 100644
 --- a/src/render/OpenGL.cpp
 +++ b/src/render/OpenGL.cpp
 @@ -8,6 +8,8 @@
@@ -5885,9 +5975,7 @@ index cb2801c..275bbcc 100644
 -    bool success = false;
 -    if (EGLEXTENSIONS.contains("EXT_platform_device") || !m_proc.eglQueryDevicesEXT || !m_proc.eglQueryDeviceStringEXT) {
 -        m_eglDevice = eglDeviceFromDRMFD(m_drmFD);
-+    m_eglClient.platformDevice = EGLEXTENSIONS.contains("EXT_platform_device") || !m_proc.eglQueryDevicesEXT || !m_proc.eglQueryDeviceStringEXT;
-+    m_eglClient.platformGBM    = EGLEXTENSIONS.contains("KHR_platform_gbm");
- 
+-
 -        if (m_eglDevice != EGL_NO_DEVICE_EXT) {
 -            success = true;
 -            initEGL(false);
@@ -5901,12 +5989,7 @@ index cb2801c..275bbcc 100644
 -            m_gbmFD = CFileDescriptor{openRenderNode(m_drmFD)};
 -            if (!m_gbmFD.isValid())
 -                RASSERT(false, "Couldn't open a gbm fd");
-+    const int PRIMARYFD = g_pCompositor->m_drmRenderNode.fd >= 0 ? g_pCompositor->m_drmRenderNode.fd : g_pCompositor->m_drm.fd;
-+    m_primaryDevice     = makeShared<CGLDeviceContext>(DRM::devIDFromFD(PRIMARYFD).value_or(0), PRIMARYFD);
-+    // the primary display lives as long as the compositor, terminate it on exit
-+    m_primaryDevice->m_terminateDisplay = true;
-+    RASSERT(m_primaryDevice->init(m_proc, m_eglClient), "{}", m_primaryDevice->initError());
- 
+-
 -            m_gbmDevice = gbm_create_device(m_gbmFD.get());
 -            if (!m_gbmDevice)
 -                RASSERT(false, "Couldn't open a gbm device");
@@ -5921,13 +6004,20 @@ index cb2801c..275bbcc 100644
 -    RASSERT(EXTENSIONS, "Couldn't retrieve openGL extensions!");
 -
 -    m_extensions = EXTENSIONS;
--
++    m_eglClient.platformDevice = EGLEXTENSIONS.contains("EXT_platform_device") || !m_proc.eglQueryDevicesEXT || !m_proc.eglQueryDeviceStringEXT;
++    m_eglClient.platformGBM    = EGLEXTENSIONS.contains("KHR_platform_gbm");
+ 
 -    LOG(Log::DEBUG, "Creating the Hypr OpenGL Renderer!");
 -    LOG(Log::DEBUG, "Using: {}", rc<const char*>(glGetString(GL_VERSION)));
 -    LOG(Log::DEBUG, "Vendor: {}", rc<const char*>(glGetString(GL_VENDOR)));
 -    LOG(Log::DEBUG, "Renderer: {}", rc<const char*>(glGetString(GL_RENDERER)));
 -    LOG(Log::DEBUG, "Supported extensions: ({}) {}", std::ranges::count(m_extensions, ' '), m_extensions);
--
++    const int PRIMARYFD = g_pCompositor->m_drmRenderNode.fd >= 0 ? g_pCompositor->m_drmRenderNode.fd : g_pCompositor->m_drm.fd;
++    m_primaryDevice     = makeShared<CGLDeviceContext>(DRM::devIDFromFD(PRIMARYFD).value_or(0), PRIMARYFD);
++    // the primary display lives as long as the compositor, terminate it on exit
++    m_primaryDevice->m_terminateDisplay = true;
++    RASSERT(m_primaryDevice->init(m_proc, m_eglClient), "{}", m_primaryDevice->initError());
+ 
 -    m_exts.EXT_read_format_bgra        = m_extensions.contains("GL_EXT_read_format_bgra");
 -    m_exts.EXT_color_buffer_half_float = m_extensions.contains("GL_EXT_color_buffer_half_float") || m_extensions.contains("GL_EXT_color_buffer_float");
 -
@@ -5964,7 +6054,7 @@ index cb2801c..275bbcc 100644
      RASSERT(eglMakeCurrent(m_eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT), "Couldn't unset current EGL!");
  
      static auto addLastPressToHistory = [this](const Vector2D& pos, bool killing, bool touch) {
-@@ -454,238 +256,309 @@ CHyprOpenGLImpl::CHyprOpenGLImpl() : m_drmFD(g_pCompositor->m_drmRenderNode.fd >
+@@ -454,260 +256,438 @@ CHyprOpenGLImpl::CHyprOpenGLImpl() : m_drmFD(g_pCompositor->m_drmRenderNode.fd >
          addLastPressToHistory(TOUCH_COORDS, g_pInputManager->getClickMode() == CLICKMODE_KILL, true);
      });
  
@@ -5980,6 +6070,8 @@ index cb2801c..275bbcc 100644
 +    // disarmed now; the event loop manager forgets it once this last owner lets go of it
 +    if (m_shaderMirrorTimer)
 +        m_shaderMirrorTimer->cancel();
++    if (m_deviceResetRecoveryTimer)
++        m_deviceResetRecoveryTimer->cancel();
 +
 +    std::vector<dev_t> secondaries;
 +    secondaries.reserve(m_secondaryDevices.size());
@@ -6008,28 +6100,28 @@ index cb2801c..275bbcc 100644
  
      eglReleaseThread();
 +}
++
++dev_t CHyprOpenGLImpl::primaryDeviceID() const {
++    return 0;
++}
  
 -    if (m_gbmDevice)
 -        gbm_device_destroy(m_gbmDevice);
-+dev_t CHyprOpenGLImpl::primaryDeviceID() const {
-+    return 0;
++dev_t CHyprOpenGLImpl::activeDeviceID() const {
++    return m_activeDeviceID;
  }
  
 -std::optional<std::vector<uint64_t>> CHyprOpenGLImpl::getModsForFormat(EGLint format) {
 -    // TODO: return std::expected when clang supports it
-+dev_t CHyprOpenGLImpl::activeDeviceID() const {
-+    return m_activeDeviceID;
-+}
- 
--    if (!m_exts.EXT_image_dma_buf_import_modifiers)
--        return std::nullopt;
 +dev_t CHyprOpenGLImpl::canonicalDeviceID(dev_t device) const {
 +    if (device == 0 || !m_primaryDevice || device == m_primaryDevice->deviceID())
 +        return 0;
 +
 +    if (m_secondaryDevices.contains(device))
 +        return device;
-+
+ 
+-    if (!m_exts.EXT_image_dma_buf_import_modifiers)
+-        return std::nullopt;
 +    if (const auto IT = m_deviceIDCache.find(device); IT != m_deviceIDCache.end())
 +        return IT->second;
  
@@ -6071,17 +6163,51 @@ index cb2801c..275bbcc 100644
 -        const auto err = eglGetError();
 -        LOG(Log::ERR, "EGL: Failed to query mods (2) for format 0x{:x}, eglGetError: 0x{:x}", format, err);
 -        return std::nullopt;
--    }
 +    const int FD = BACKEND->drmRenderNodeFD() >= 0 ? BACKEND->drmRenderNodeFD() : BACKEND->drmFD();
 +    if (FD < 0)
 +        return 0;
++
++    const auto DEV = DRM::devIDFromFD(FD);
++    return DEV ? canonicalDeviceID(*DEV) : 0;
++}
++
++SP<CGLDeviceContext> CHyprOpenGLImpl::findDevice(dev_t device) const {
++    const auto ID = canonicalDeviceID(device);
++    if (ID == 0)
++        return m_primaryDevice;
++
++    const auto IT = m_secondaryDevices.find(ID);
++    return IT == m_secondaryDevices.end() ? nullptr : IT->second;
++}
++
++WP<CGLDeviceContext> CHyprOpenGLImpl::deviceContext(dev_t device) const {
++    return findDevice(device);
++}
++
++CGLDeviceContext& CHyprOpenGLImpl::activeDevice() const {
++    return *m_activeDevice;
++}
++
++CGLDeviceContext& CHyprOpenGLImpl::primaryDevice() const {
++    return *m_primaryDevice;
++}
++
++SP<CGLDeviceContext> CHyprOpenGLImpl::createSecondaryDevice(dev_t device) {
++    drmDevice* drmDev = nullptr;
++    if (drmGetDeviceFromDevId(device, 0, &drmDev) != 0 || !drmDev) {
++        LOG(Log::ERR, "GL: no DRM device for dev_t {}, can't create its context", device);
++        return nullptr;
+     }
  
 -    std::vector<uint64_t> result;
 -    // reserve number of elements to avoid reallocations
 -    result.reserve(mods.size());
-+    const auto DEV = DRM::devIDFromFD(FD);
-+    return DEV ? canonicalDeviceID(*DEV) : 0;
-+}
++    std::string node;
++    if (drmDev->available_nodes & (1 << DRM_NODE_RENDER))
++        node = drmDev->nodes[DRM_NODE_RENDER];
++    else if (drmDev->available_nodes & (1 << DRM_NODE_PRIMARY))
++        node = drmDev->nodes[DRM_NODE_PRIMARY];
++    drmFreeDevice(&drmDev);
  
 -    bool linearIsExternal = false;
 -    for (size_t i = 0; i < std::min(mods.size(), external.size()); ++i) {
@@ -6090,54 +6216,73 @@ index cb2801c..275bbcc 100644
 -                linearIsExternal = true;
 -            continue;
 -        }
-+SP<CGLDeviceContext> CHyprOpenGLImpl::findDevice(dev_t device) const {
-+    const auto ID = canonicalDeviceID(device);
-+    if (ID == 0)
-+        return m_primaryDevice;
++    if (node.empty()) {
++        LOG(Log::ERR, "GL: DRM device {} has no usable node", device);
++        return nullptr;
++    }
  
 -        result.push_back(mods[i]);
--    }
-+    const auto IT = m_secondaryDevices.find(ID);
-+    return IT == m_secondaryDevices.end() ? nullptr : IT->second;
-+}
++    CFileDescriptor fd{open(node.c_str(), O_RDWR | O_CLOEXEC)};
++    if (!fd.isValid()) {
++        LOG(Log::ERR, "GL: failed to open {} for a secondary GPU context", node);
++        return nullptr;
+     }
  
 -    // if the driver doesn't mark linear as external, add it. It's allowed unless the driver says otherwise. (e.g. nvidia)
 -    if (!linearIsExternal && std::ranges::find(mods, DRM_FORMAT_MOD_LINEAR) == mods.end())
 -        result.push_back(DRM_FORMAT_MOD_LINEAR);
-+WP<CGLDeviceContext> CHyprOpenGLImpl::deviceContext(dev_t device) const {
-+    return findDevice(device);
-+}
++    auto created = makeShared<CGLDeviceContext>(device, std::move(fd));
++    // EGL hands out one display per GPU, shared with aquamarine's renderer: only terminate it when
++    // EGL counts references
++    created->m_terminateDisplay = m_eglClient.KHR_display_reference;
++
++    if (!created->init(m_proc, m_eglClient)) {
++        LOG(Log::ERR, "GL: failed to create a context on secondary GPU {} ({}), its monitors stay composited on the primary GPU", node, created->initError());
++        return nullptr;
++    }
  
 -    return result;
-+CGLDeviceContext& CHyprOpenGLImpl::activeDevice() const {
-+    return *m_activeDevice;
++    LOG(Log::DEBUG, "GL: created a context on secondary GPU {}", created->name());
++    if (!PerGpuProf::isDisabled(PerGpuProf::eDisableFlag::VULKAN_COPY))
++        Render::GL::CGLVulkanCopy::warmupAsync(device);
++    return created;
  }
  
 -void CHyprOpenGLImpl::initDRMFormats() {
 -    const auto DISABLE_MODS = Env::envEnabled("HYPRLAND_EGL_NO_MODIFIERS");
 -    if (DISABLE_MODS)
 -        LOG(Log::WARN, "HYPRLAND_EGL_NO_MODIFIERS set, disabling modifiers");
-+CGLDeviceContext& CHyprOpenGLImpl::primaryDevice() const {
-+    return *m_primaryDevice;
-+}
++bool CHyprOpenGLImpl::activateDevice(const SP<CGLDeviceContext>& device) {
++    if (!device)
++        return false;
++
++    if (m_activeDevice != device.get()) {
++        // with KHR_context_flush_control (release behavior none) switching contexts doesn't flush;
++        // only flush the outgoing device when it actually has unflushed commands queued
++        if (m_activeDevice && m_activeDevice->isCurrent() && hasUnflushedWork(m_activeDevice)) {
++            glFlush();
++            clearUnflushedWork(m_activeDevice);
++        }
  
 -    if (!m_exts.EXT_image_dma_buf_import) {
 -        LOG(Log::ERR, "EGL: No dmabuf import, DMABufs will not work.");
 -        return;
-+SP<CGLDeviceContext> CHyprOpenGLImpl::createSecondaryDevice(dev_t device) {
-+    drmDevice* drmDev = nullptr;
-+    if (drmGetDeviceFromDevId(device, 0, &drmDev) != 0 || !drmDev) {
-+        LOG(Log::ERR, "GL: no DRM device for dev_t {}, can't create its context", device);
-+        return nullptr;
++        m_activeDevice    = device.get();
++        m_activeDeviceRef = device;
++        m_activeDeviceID  = 0;
++        for (const auto& [id, known] : m_secondaryDevices) {
++            if (known == device) {
++                m_activeDeviceID = id;
++                break;
++            }
++        }
++
++        syncLegacyState();
      }
  
 -    std::vector<EGLint> formats;
-+    std::string node;
-+    if (drmDev->available_nodes & (1 << DRM_NODE_RENDER))
-+        node = drmDev->nodes[DRM_NODE_RENDER];
-+    else if (drmDev->available_nodes & (1 << DRM_NODE_PRIMARY))
-+        node = drmDev->nodes[DRM_NODE_PRIMARY];
-+    drmFreeDevice(&drmDev);
++    return device->makeCurrent();
++}
  
 -    if (!m_exts.EXT_image_dma_buf_import_modifiers || !m_proc.eglQueryDmaBufFormatsEXT) {
 -        formats.push_back(DRM_FORMAT_ARGB8888);
@@ -6149,103 +6294,125 @@ index cb2801c..275bbcc 100644
 -            const auto err = eglGetError();
 -            LOG(Log::ERR, "EGL: Failed to query formats, eglGetError: 0x{:x}", err);
 -            return;
--        }
--        formats.resize(len);
--        if (!m_proc.eglQueryDmaBufFormatsEXT(m_eglDisplay, len, formats.data(), &len)) {
--            const auto err = eglGetError();
--            LOG(Log::ERR, "EGL: Failed to query formats (2), eglGetError: 0x{:x}", err);
--            return;
--        }
-+    if (node.empty()) {
-+        LOG(Log::ERR, "GL: DRM device {} has no usable node", device);
-+        return nullptr;
-     }
- 
--    if (formats.empty()) {
--        LOG(Log::ERR, "EGL: Failed to get formats, DMABufs will not work.");
--        return;
-+    CFileDescriptor fd{open(node.c_str(), O_RDWR | O_CLOEXEC)};
-+    if (!fd.isValid()) {
-+        LOG(Log::ERR, "GL: failed to open {} for a secondary GPU context", node);
-+        return nullptr;
-     }
- 
--    LOG(Log::DEBUG, "Supported DMA-BUF formats:");
-+    auto created = makeShared<CGLDeviceContext>(device, std::move(fd));
-+    // EGL hands out one display per GPU, shared with aquamarine's renderer: only terminate it when
-+    // EGL counts references
-+    created->m_terminateDisplay = m_eglClient.KHR_display_reference;
- 
--    std::vector<SDRMFormat> dmaFormats;
--    // reserve number of elements to avoid reallocations
--    dmaFormats.reserve(formats.size());
-+    if (!created->init(m_proc, m_eglClient)) {
-+        LOG(Log::ERR, "GL: failed to create a context on secondary GPU {} ({}), its monitors stay composited on the primary GPU", node, created->initError());
-+        return nullptr;
-+    }
- 
--    for (auto const& fmt : formats) {
--        // Do not advertise YUV until the renderer supports it.
--        if (NFormatUtils::isFormatYUV(fmt))
--            continue;
-+    LOG(Log::DEBUG, "GL: created a context on secondary GPU {}", created->name());
-+    if (!PerGpuProf::isDisabled(PerGpuProf::eDisableFlag::VULKAN_COPY))
-+        Render::GL::CGLVulkanCopy::warmupAsync(device);
-+    return created;
-+}
- 
--        std::vector<uint64_t> mods;
--        if (!DISABLE_MODS) {
--            auto ret = getModsForFormat(fmt);
--            if (!ret.has_value())
--                continue;
-+bool CHyprOpenGLImpl::activateDevice(const SP<CGLDeviceContext>& device) {
-+    if (!device)
-+        return false;
- 
--            mods = *ret;
--        } else
--            mods = {DRM_FORMAT_MOD_LINEAR};
-+    if (m_activeDevice != device.get()) {
-+        // with KHR_context_flush_control (release behavior none) switching contexts doesn't flush;
-+        // only flush the outgoing device when it actually has unflushed commands queued
-+        if (m_activeDevice && m_activeDevice->isCurrent() && hasUnflushedWork(m_activeDevice)) {
-+            glFlush();
-+            clearUnflushedWork(m_activeDevice);
-+        }
- 
--        m_hasModifiers = m_hasModifiers || !mods.empty();
-+        m_activeDevice    = device.get();
-+        m_activeDeviceRef = device;
-+        m_activeDeviceID  = 0;
-+        for (const auto& [id, known] : m_secondaryDevices) {
-+            if (known == device) {
-+                m_activeDeviceID = id;
-+                break;
-+            }
-+        }
- 
--        // EGL can always do implicit modifiers.
--        mods.push_back(DRM_FORMAT_MOD_INVALID);
-+        syncLegacyState();
-+    }
- 
--        dmaFormats.push_back(SDRMFormat{
--            .drmFormat = fmt,
--            .modifiers = mods,
--        });
-+    return device->makeCurrent();
-+}
- 
--        std::vector<std::pair<uint64_t, std::string>> modifierData;
--        // reserve number of elements to avoid reallocations
--        modifierData.reserve(mods.size());
 +void CHyprOpenGLImpl::syncLegacyState() {
 +    m_eglDisplay        = m_activeDevice->eglDisplay();
 +    m_eglContext        = m_activeDevice->eglContext();
 +    m_exts              = m_activeDevice->exts();
 +    m_eglContextVersion = m_activeDevice->contextVersion();
 +}
++
++bool CHyprOpenGLImpl::makeDeviceCurrent(dev_t device) {
++    const bool        profOn = PerGpuProf::state().isEnabled();
++    const uint64_t    profT0 = profOn ? PerGpuProf::nowUs() : 0;
++    const CScopeGuard profGuard([profOn, profT0] {
++        if (profOn)
++            PerGpuProf::state().ctxSwitch.add(PerGpuProf::nowUs() - profT0);
++    });
++    const auto        ID = canonicalDeviceID(device);
++    if (const auto TARGET = findDevice(ID); TARGET) {
++        if (ID != 0 && TARGET->isContextLost()) {
++            handleSecondaryDeviceReset(ID, "EGL_CONTEXT_LOST");
++            return false;
+         }
+-        formats.resize(len);
+-        if (!m_proc.eglQueryDmaBufFormatsEXT(m_eglDisplay, len, formats.data(), &len)) {
+-            const auto err = eglGetError();
+-            LOG(Log::ERR, "EGL: Failed to query formats (2), eglGetError: 0x{:x}", err);
+-            return;
++        if (activateDevice(TARGET))
++            return true;
++        if (ID != 0 && TARGET->isContextLost()) {
++            handleSecondaryDeviceReset(ID, "EGL_CONTEXT_LOST");
++            return false;
+         }
++        return false;
+     }
+ 
+-    if (formats.empty()) {
+-        LOG(Log::ERR, "EGL: Failed to get formats, DMABufs will not work.");
+-        return;
+-    }
++    if (m_failedDevices.contains(ID))
++        return false;
+ 
+-    LOG(Log::DEBUG, "Supported DMA-BUF formats:");
++    if (const auto IT = m_deviceResetState.find(ID); IT != m_deviceResetState.end()) {
++        if (std::chrono::steady_clock::now() < IT->second.retryAfter)
++            return false;
++    }
+ 
+-    std::vector<SDRMFormat> dmaFormats;
+-    // reserve number of elements to avoid reallocations
+-    dmaFormats.reserve(formats.size());
++    // the new context becomes current: flush what the active one has queued first
++    if (m_activeDevice && m_activeDevice->isCurrent() && hasUnflushedWork(m_activeDevice)) {
++        glFlush();
++        clearUnflushedWork(m_activeDevice);
++    }
+ 
+-    for (auto const& fmt : formats) {
+-        // Do not advertise YUV until the renderer supports it.
+-        if (NFormatUtils::isFormatYUV(fmt))
+-            continue;
++    const auto CREATED = createSecondaryDevice(ID);
++    if (!CREATED) {
++        m_failedDevices.insert(ID);
++        if (m_activeDevice)
++            m_activeDevice->makeCurrent();
++        return false;
++    }
+ 
+-        std::vector<uint64_t> mods;
+-        if (!DISABLE_MODS) {
+-            auto ret = getModsForFormat(fmt);
+-            if (!ret.has_value())
+-                continue;
++    m_secondaryDevices[ID] = CREATED;
++    m_deviceIDCache.clear();
++    return activateDevice(CREATED);
++}
+ 
+-            mods = *ret;
+-        } else
+-            mods = {DRM_FORMAT_MOD_LINEAR};
++bool CHyprOpenGLImpl::withDevice(dev_t device, const std::function<void()>& fn) {
++    const auto TARGET = findDevice(device);
++    if (!TARGET)
++        return false;
+ 
+-        m_hasModifiers = m_hasModifiers || !mods.empty();
++    if (TARGET.get() == m_activeDevice) {
++        m_activeDevice->makeCurrent();
++        fn();
++        return true;
++    }
+ 
+-        // EGL can always do implicit modifiers.
+-        mods.push_back(DRM_FORMAT_MOD_INVALID);
++    const auto PREVIOUS = m_activeDeviceRef.lock();
++    activateDevice(TARGET);
++    fn();
++    activateDevice(PREVIOUS ? PREVIOUS : m_primaryDevice);
++    return true;
++}
+ 
+-        dmaFormats.push_back(SDRMFormat{
+-            .drmFormat = fmt,
+-            .modifiers = mods,
+-        });
++void CHyprOpenGLImpl::onGpuAdded(dev_t device) {
++    const auto ID = canonicalDeviceID(device);
++    m_failedDevices.erase(ID);
++    m_deviceResetState.erase(ID);
++    m_deviceIDCache.clear();
++}
+ 
+-        std::vector<std::pair<uint64_t, std::string>> modifierData;
+-        // reserve number of elements to avoid reallocations
+-        modifierData.reserve(mods.size());
++void CHyprOpenGLImpl::destroyDevice(dev_t device, bool contextLost) {
++    const auto ID = canonicalDeviceID(device);
++    m_failedDevices.erase(ID);
  
 -        auto fmtName = drmGetFormatName(fmt);
 -        LOG(Log::DEBUG, "EGL: GPU Supports Format {} (0x{:x})", fmtName ? fmtName : "?unknown?", fmt);
@@ -6253,7 +6420,12 @@ index cb2801c..275bbcc 100644
 -            auto modName = drmGetFormatModifierName(mod);
 -            modifierData.emplace_back(mod, modName ? modName : "?unknown?");
 -            free(modName); // NOLINT(cppcoreguidelines-no-malloc)
--        }
++    const auto IT = m_secondaryDevices.find(ID);
++    if (IT == m_secondaryDevices.end()) {
++        if (contextLost) {
++            m_deviceIDCache.clear();
++            m_events.deviceDestroyed.emit(ID);
+         }
 -        free(fmtName); // NOLINT(cppcoreguidelines-no-malloc)
 -
 -        mods.clear();
@@ -6264,68 +6436,78 @@ index cb2801c..275bbcc 100644
 -                return false;
 -            return true;
 -        });
-+bool CHyprOpenGLImpl::makeDeviceCurrent(dev_t device) {
-+    const bool        profOn = PerGpuProf::state().isEnabled();
-+    const uint64_t    profT0 = profOn ? PerGpuProf::nowUs() : 0;
-+    const CScopeGuard profGuard([profOn, profT0] {
-+        if (profOn)
-+            PerGpuProf::state().ctxSwitch.add(PerGpuProf::nowUs() - profT0);
-+    });
-+    if (const auto TARGET = findDevice(device); TARGET)
-+        return activateDevice(TARGET);
++        return;
++    }
  
 -        for (auto const& [m, name] : modifierData) {
 -            LOG(Log::DEBUG, "EGL: | with modifier {} (0x{:x})", name, m);
 -            mods.emplace_back(m);
--        }
-+    const auto ID = canonicalDeviceID(device);
-+    if (m_failedDevices.contains(ID))
-+        return false;
++    const auto DEVICE   = IT->second;
++    const auto PREVIOUS = m_activeDevice == DEVICE.get() ? m_primaryDevice : m_activeDeviceRef.lock();
 +
-+    // the new context becomes current: flush what the active one has queued first
-+    if (m_activeDevice && m_activeDevice->isCurrent() && hasUnflushedWork(m_activeDevice)) {
-+        glFlush();
-+        clearUnflushedWork(m_activeDevice);
++    LOG(contextLost ? Log::WARN : Log::DEBUG, "GL: destroying the context of secondary GPU {}{}", DEVICE->name(), contextLost ? " (context lost / GPU removed)" : "");
++
++    m_unflushedWork.erase(DEVICE.get());
++
++    if (contextLost) {
++        DEVICE->markContextLost();
++        // Switch back to a healthy context first so deviceDestroyed listeners never attempt GL calls on the lost GPU.
++        activateDevice(PREVIOUS ? PREVIOUS : m_primaryDevice);
++        m_events.deviceDestroyed.emit(ID);
++        DEVICE->releaseGLResources(true);
++    } else {
++        // everything made on this GPU must die in its own context, never in the one current afterwards
++        const bool MADE_CURRENT = activateDevice(DEVICE);
++        m_events.deviceDestroyed.emit(ID);
++        DEVICE->releaseGLResources(!MADE_CURRENT);
++        activateDevice(PREVIOUS ? PREVIOUS : m_primaryDevice);
++    }
++
++    // Reset monitor work/blur FBs owned by this GPU so they are recreated cleanly on recovery.
++    if (State::monitorState()) {
++        for (const auto& m : State::monitorState()->monitors()) {
++            if (m && deviceIDFor(m) == ID)
++                m->resetResources();
+         }
      }
  
 -    LOG(Log::DEBUG, "EGL: {} formats found in total. Some modifiers may be omitted as they are external-only.", dmaFormats.size());
-+    const auto CREATED = createSecondaryDevice(ID);
-+    if (!CREATED) {
-+        m_failedDevices.insert(ID);
-+        if (m_activeDevice)
-+            m_activeDevice->makeCurrent();
-+        return false;
-+    }
++    m_secondaryDevices.erase(ID);
++    m_deviceIDCache.clear();
++    // a new context on this GPU must be probed (and its compiler threads set) again; an in-flight warm-up died with it
++    m_asyncShaderWarmup.erase(ID);
++    if (m_shaderWarmup && m_shaderWarmup->id == ID)
++        m_shaderWarmup.reset();
++    // DEVICE is the last reference: the context is destroyed here, no longer current
++}
  
 -    if (dmaFormats.empty())
 -        LOG(Log::WARN, "EGL: WARNING: No dmabuf formats were found, dmabuf will be disabled. This will degrade performance, but is most likely a driver issue or a very old GPU.");
-+    m_secondaryDevices[ID] = CREATED;
-+    m_deviceIDCache.clear();
-+    return activateDevice(CREATED);
-+}
++void CHyprOpenGLImpl::handleSecondaryDeviceReset(dev_t device, const char* reason) {
++    const auto ID = canonicalDeviceID(device);
++    if (ID == 0)
++        return;
  
 -    m_drmFormats = dmaFormats;
-+bool CHyprOpenGLImpl::withDevice(dev_t device, const std::function<void()>& fn) {
-+    const auto TARGET = findDevice(device);
-+    if (!TARGET)
-+        return false;
++    const auto NOW   = std::chrono::steady_clock::now();
++    auto&      state = m_deviceResetState[ID];
++    if (state.count == 0 || (NOW - state.windowStart) > std::chrono::seconds(10)) {
++        state.windowStart = NOW;
++        state.count       = 1;
++    } else {
++        ++state.count;
++    }
  
 -    // FP16 needs both a half float renderable color buffer and the drm format
 -    m_fp16Supported = m_exts.EXT_color_buffer_half_float && std::ranges::any_of(m_drmFormats, [](const auto& fmt) { return fmt.drmFormat == DRM_FORMAT_ABGR16161616F; });
-+    if (TARGET.get() == m_activeDevice) {
-+        m_activeDevice->makeCurrent();
-+        fn();
-+        return true;
-+    }
++    constexpr uint32_t MAX_RESETS_PER_WINDOW = 5;
++    LOG(Log::ERR, "GL: secondary GPU {:x} hit GPU reset ({}) [{}/{} in 10s] — isolating and recovering without aborting compositor", ID, reason, state.count,
++        MAX_RESETS_PER_WINDOW);
  
 -    if (!m_fp16Supported)
 -        LOG(Log::WARN, "Your GPU does not support rendering to FP16 buffers, some effects and CM settings might be unavailable.");
-+    const auto PREVIOUS = m_activeDeviceRef.lock();
-+    activateDevice(TARGET);
-+    fn();
-+    activateDevice(PREVIOUS ? PREVIOUS : m_primaryDevice);
-+    return true;
- }
+-}
++    destroyDevice(ID, /*contextLost=*/true);
  
 -EGLImageKHR CHyprOpenGLImpl::createEGLImage(const Aquamarine::SDMABUFAttrs& attrs) {
 -    std::array<EGLint, 50> attribs;
@@ -6363,40 +6545,67 @@ index cb2801c..275bbcc 100644
 -            attribs[idx++] = sc<uint32_t>(attrs.modifier & 0xFFFFFFFF);
 -            attribs[idx++] = attrNames[i].modhi;
 -            attribs[idx++] = sc<uint32_t>(attrs.modifier >> 32);
--        }
--    }
-+void CHyprOpenGLImpl::destroyDevice(dev_t device) {
-+    const auto ID = canonicalDeviceID(device);
-+    m_failedDevices.erase(ID);
-+
-+    const auto IT = m_secondaryDevices.find(ID);
-+    if (IT == m_secondaryDevices.end())
++    if (state.count > MAX_RESETS_PER_WINDOW) {
++        LOG(Log::ERR, "GL: secondary GPU {:x} exceeded reset threshold, falling back to primary GPU composition until monitors/GPU reconnect", ID);
++        m_failedDevices.insert(ID);
 +        return;
++    }
 +
-+    const auto DEVICE   = IT->second;
-+    const auto PREVIOUS = m_activeDevice == DEVICE.get() ? m_primaryDevice : m_activeDeviceRef.lock();
++    state.retryAfter = NOW + std::chrono::milliseconds(500);
 +
-+    LOG(Log::DEBUG, "GL: destroying the context of secondary GPU {}", DEVICE->name());
++    if (g_pEventLoopManager) {
++        if (!m_deviceResetRecoveryTimer) {
++            m_deviceResetRecoveryTimer = makeShared<CEventLoopTimer>(
++                std::nullopt,
++                [](SP<CEventLoopTimer>, void*) {
++                    if (!g_pCompositor || g_pCompositor->m_isShuttingDown || !State::monitorState())
++                        return;
++                    for (const auto& m : State::monitorState()->monitors()) {
++                        if (m && m->m_enabled && g_pHyprOpenGL && g_pHyprOpenGL->deviceIDFor(m) != 0)
++                            g_pHyprRenderer->damageMonitor(m);
++                    }
++                },
++                nullptr);
++            g_pEventLoopManager->addTimer(m_deviceResetRecoveryTimer);
+         }
++        m_deviceResetRecoveryTimer->updateTimeout(std::chrono::milliseconds(550));
+     }
++}
  
 -    attribs[idx++] = EGL_IMAGE_PRESERVED_KHR;
 -    attribs[idx++] = EGL_TRUE;
 -    attribs[idx++] = EGL_NONE;
-+    // everything made on this GPU must die in its own context, never in the one current afterwards
-+    activateDevice(DEVICE);
-+    m_events.deviceDestroyed.emit(ID);
-+    DEVICE->releaseGLResources();
-+    activateDevice(PREVIOUS ? PREVIOUS : m_primaryDevice);
++bool CHyprOpenGLImpl::handleGraphicsReset(const char* where) {
++    const GLenum RESETSTATUS = glGetGraphicsResetStatus();
++    if (RESETSTATUS == GL_NO_ERROR)
++        return false;
  
 -    RASSERT(idx <= attribs.size(), "createEglImage: attribs array out of bounds.");
-+    m_secondaryDevices.erase(ID);
-+    m_deviceIDCache.clear();
-+    // a new context on this GPU must be probed (and its compiler threads set) again; an in-flight warm-up died with it
-+    m_asyncShaderWarmup.erase(ID);
-+    if (m_shaderWarmup && m_shaderWarmup->id == ID)
-+        m_shaderWarmup.reset();
-+    // DEVICE is the last reference: the context is destroyed here, no longer current
-+}
-+
++    const char* errStr = "UNKNOWN";
++    switch (RESETSTATUS) {
++        case GL_GUILTY_CONTEXT_RESET: errStr = "GL_GUILTY_CONTEXT_RESET"; break;
++        case GL_INNOCENT_CONTEXT_RESET: errStr = "GL_INNOCENT_CONTEXT_RESET"; break;
++        case GL_UNKNOWN_CONTEXT_RESET: errStr = "GL_UNKNOWN_CONTEXT_RESET"; break;
++        default: break;
++    }
+ 
+-    EGLImageKHR image = m_proc.eglCreateImageKHR(m_eglDisplay, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attribs.data());
+-    if (image == EGL_NO_IMAGE_KHR) {
+-        LOG(Log::ERR, "EGL: EGLCreateImageKHR failed: {}", eglGetError());
+-        return EGL_NO_IMAGE_KHR;
++    if (m_activeDeviceID != 0) {
++        LOG(Log::ERR, "GL: {} on secondary GPU {} ({})", errStr, m_activeDevice ? m_activeDevice->name() : "unknown", where);
++        handleSecondaryDeviceReset(m_activeDeviceID, errStr);
++        return true;
+     }
+ 
+-    return image;
++    RASSERT(false, "Aborting, glGetGraphicsResetStatus returned {}. Cannot continue until proper GPU reset handling is implemented.", errStr);
++    return true;
+ }
+ 
+-void CHyprOpenGLImpl::beginSimple(CRenderContext& ctx, PHLMONITOR pMonitor, const CRegion& damage, SP<IRenderbuffer> rb, SP<IFramebuffer> fb) {
+-    ctx.m_data.pMonitor = pMonitor;
 +void CHyprOpenGLImpl::releaseUnusedDevices() {
 +    std::unordered_set<dev_t> used;
 +    for (const auto& m : State::monitorState()->monitors()) {
@@ -6404,17 +6613,23 @@ index cb2801c..275bbcc 100644
 +            used.insert(deviceIDFor(m));
 +    }
  
--    EGLImageKHR image = m_proc.eglCreateImageKHR(m_eglDisplay, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attribs.data());
--    if (image == EGL_NO_IMAGE_KHR) {
--        LOG(Log::ERR, "EGL: EGLCreateImageKHR failed: {}", eglGetError());
--        return EGL_NO_IMAGE_KHR;
+-    const GLenum RESETSTATUS = glGetGraphicsResetStatus();
+-    if (RESETSTATUS != GL_NO_ERROR) {
+-        std::string errStr = "";
+-        switch (RESETSTATUS) {
+-            case GL_GUILTY_CONTEXT_RESET: errStr = "GL_GUILTY_CONTEXT_RESET"; break;
+-            case GL_INNOCENT_CONTEXT_RESET: errStr = "GL_INNOCENT_CONTEXT_RESET"; break;
+-            case GL_UNKNOWN_CONTEXT_RESET: errStr = "GL_UNKNOWN_CONTEXT_RESET"; break;
+-            default: errStr = "UNKNOWN??"; break;
+-        }
+-        RASSERT(false, "Aborting, glGetGraphicsResetStatus returned {}. Cannot continue until proper GPU reset handling is implemented.", errStr);
+-        return;
 +    std::vector<dev_t> unused;
 +    for (const auto& [id, device] : m_secondaryDevices) {
 +        if (!used.contains(id))
 +            unused.push_back(id);
      }
  
--    return image;
 +    for (const auto id : unused)
 +        destroyDevice(id);
 +
@@ -6439,15 +6654,18 @@ index cb2801c..275bbcc 100644
 +
 +EGLImageKHR CHyprOpenGLImpl::createEGLImage(const Aquamarine::SDMABUFAttrs& attrs) {
 +    return m_activeDevice->createEGLImage(attrs);
- }
- 
- void CHyprOpenGLImpl::beginSimple(CRenderContext& ctx, PHLMONITOR pMonitor, const CRegion& damage, SP<IRenderbuffer> rb, SP<IFramebuffer> fb) {
-     ctx.m_data.pMonitor = pMonitor;
++}
++
++bool CHyprOpenGLImpl::beginSimple(CRenderContext& ctx, PHLMONITOR pMonitor, const CRegion& damage, SP<IRenderbuffer> rb, SP<IFramebuffer> fb) {
++    ctx.m_data.pMonitor = pMonitor;
 +    markUnflushedWork();
++
++    if (handleGraphicsReset("beginSimple"))
++        return false;
++
+     TRACY_GPU_ZONE("RenderBeginSimple");
  
-     const GLenum RESETSTATUS = glGetGraphicsResetStatus();
-     if (RESETSTATUS != GL_NO_ERROR) {
-@@ -706,8 +579,7 @@ void CHyprOpenGLImpl::beginSimple(CRenderContext& ctx, PHLMONITOR pMonitor, cons
+     const auto FBO = rb ? rb->getFB() : fb;
  
      setViewport(0, 0, FBO->m_size.x, FBO->m_size.y);
  
@@ -6457,7 +6675,11 @@ index cb2801c..275bbcc 100644
  
      ctx.m_data.transformDamage = false;
      ctx.m_data.damage.set(damage);
-@@ -723,15 +595,16 @@ void CHyprOpenGLImpl::beginSimple(CRenderContext& ctx, PHLMONITOR pMonitor, cons
+@@ -720,38 +700,29 @@ void CHyprOpenGLImpl::beginSimple(CRenderContext& ctx, PHLMONITOR pMonitor, cons
+ 
+     ctx.m_data.mainFB = ctx.m_data.currentFB;
+     ctx.m_data.outFB  = FBO;
++    return true;
  }
  
  void CHyprOpenGLImpl::makeEGLCurrent() {
@@ -6475,9 +6697,21 @@ index cb2801c..275bbcc 100644
      ctx.m_data.pMonitor = pMonitor;
 +    markUnflushedWork();
  
-     const GLenum RESETSTATUS = glGetGraphicsResetStatus();
-     if (RESETSTATUS != GL_NO_ERROR) {
-@@ -750,8 +623,7 @@ bool CHyprOpenGLImpl::begin(CRenderContext& ctx, PHLMONITOR pMonitor, const CReg
+-    const GLenum RESETSTATUS = glGetGraphicsResetStatus();
+-    if (RESETSTATUS != GL_NO_ERROR) {
+-        std::string errStr = "";
+-        switch (RESETSTATUS) {
+-            case GL_GUILTY_CONTEXT_RESET: errStr = "GL_GUILTY_CONTEXT_RESET"; break;
+-            case GL_INNOCENT_CONTEXT_RESET: errStr = "GL_INNOCENT_CONTEXT_RESET"; break;
+-            case GL_UNKNOWN_CONTEXT_RESET: errStr = "GL_UNKNOWN_CONTEXT_RESET"; break;
+-            default: errStr = "UNKNOWN??"; break;
+-        }
+-        RASSERT(false, "Aborting, glGetGraphicsResetStatus returned {}. Cannot continue until proper GPU reset handling is implemented.", errStr);
++    if (handleGraphicsReset("begin"))
+         return false;
+-    }
+ 
+     TRACY_GPU_ZONE("RenderBegin");
  
      setViewport(0, 0, pMonitor->m_transformedSize.x, pMonitor->m_transformedSize.y);
  
@@ -6487,7 +6721,7 @@ index cb2801c..275bbcc 100644
  
      ctx.m_data.transformDamage = false;
      ctx.m_data.damage.set(damage_);
-@@ -763,7 +635,8 @@ bool CHyprOpenGLImpl::begin(CRenderContext& ctx, PHLMONITOR pMonitor, const CReg
+@@ -763,7 +734,8 @@ bool CHyprOpenGLImpl::begin(CRenderContext& ctx, PHLMONITOR pMonitor, const CReg
          g_pHyprRenderer->m_reloadScreenShader = false;
          static auto PSHADER                   = CConfigValue<std::string>("decoration:screen_shader");
          applyScreenShader(*PSHADER);
@@ -6497,7 +6731,7 @@ index cb2801c..275bbcc 100644
  
      const auto workBuffer = g_pHyprRenderer->getWorkBuffer(ctx);
      if (!workBuffer)
-@@ -839,12 +712,12 @@ void CHyprOpenGLImpl::end(CRenderContext& ctx) {
+@@ -839,12 +811,12 @@ void CHyprOpenGLImpl::end(CRenderContext& ctx) {
  
              blend(false);
  
@@ -6515,7 +6749,7 @@ index cb2801c..275bbcc 100644
              std::array<NColorManagement::PImageDescription, 2> savedDescriptions;
              size_t                                             postProcessCount = 0;
              bool                                               finalCMComplete  = false;
-@@ -986,39 +859,78 @@ const std::array<std::string, SH_FRAG_LAST> FRAG_SHADERS = {
+@@ -986,39 +958,78 @@ const std::array<std::string, SH_FRAG_LAST> FRAG_SHADERS = {
  };
  
  bool CHyprOpenGLImpl::initShaders(const std::string& path) {
@@ -6581,10 +6815,10 @@ index cb2801c..275bbcc 100644
 +    m_screenShader.path = path;
 +    ++m_screenShader.generation;
 +    m_screenShader.errorsReported = false;
- 
++
 +    compileScreenShader(*m_activeDevice);
 +}
-+
+ 
 +void CHyprOpenGLImpl::compileScreenShader(CGLDeviceContext& device) {
      static auto PDT = CConfigValue<Config::INTEGER>("debug:damage_tracking");
  
@@ -6602,7 +6836,7 @@ index cb2801c..275bbcc 100644
  
      if (path.empty() || path == STRVAL_EMPTY)
          return;
-@@ -1027,39 +939,47 @@ void CHyprOpenGLImpl::applyScreenShader(const std::string& path) {
+@@ -1027,39 +1038,47 @@ void CHyprOpenGLImpl::applyScreenShader(const std::string& path) {
  
      std::error_code ec;
      if (!std::filesystem::is_regular_file(absPath, ec)) {
@@ -6649,11 +6883,11 @@ index cb2801c..275bbcc 100644
 -        m_finalScreenShader->setInitialTime(g_pHyprRenderer->m_globalTimer.getSeconds());
 +    if (shader->getUniformLocation(SHADER_TIME) != -1)
 +        shader->setInitialTime(g_pHyprRenderer->m_globalTimer.getSeconds());
- 
--    static auto uniformRequireNoDamage = [this](eShaderUniform uniform, const std::string& name) {
++
 +    if (!REPORT)
 +        return;
-+
+ 
+-    static auto uniformRequireNoDamage = [this](eShaderUniform uniform, const std::string& name) {
 +    const auto uniformRequireNoDamage = [&shader](eShaderUniform uniform, const std::string& name) {
          if (*PDT == 0)
              return;
@@ -6662,7 +6896,7 @@ index cb2801c..275bbcc 100644
              return;
  
          // The screen shader uses the uniform
-@@ -1092,11 +1012,11 @@ void CHyprOpenGLImpl::blend(bool enabled) {
+@@ -1092,11 +1111,11 @@ void CHyprOpenGLImpl::blend(bool enabled) {
      } else
          setCapStatus(GL_BLEND, false);
  
@@ -6676,7 +6910,7 @@ index cb2801c..275bbcc 100644
  }
  
  void CHyprOpenGLImpl::disableScissor() {
-@@ -1107,28 +1027,18 @@ void CHyprOpenGLImpl::scissor(CRenderContext& ctx, const CBox& originalBox, bool
+@@ -1107,28 +1126,18 @@ void CHyprOpenGLImpl::scissor(CRenderContext& ctx, const CBox& originalBox, bool
      auto& m_renderData = ctx.m_data;
      RASSERT(m_renderData.pMonitor, "Tried to scissor without begin()!");
  
@@ -6708,7 +6942,7 @@ index cb2801c..275bbcc 100644
      setCapStatus(GL_SCISSOR_TEST, true);
  }
  
-@@ -1356,8 +1266,9 @@ WP<CShader> CHyprOpenGLImpl::renderScreenShaderInternal(CRenderContext& ctx) {
+@@ -1356,8 +1365,9 @@ WP<CShader> CHyprOpenGLImpl::renderScreenShaderInternal(CRenderContext& ctx) {
  
      auto&             m_renderData = ctx.m_data;
  
@@ -6720,7 +6954,7 @@ index cb2801c..275bbcc 100644
  
      shader = useShader(shader);
  
-@@ -2057,7 +1968,7 @@ void CHyprOpenGLImpl::renderBorder(CRenderContext& ctx, const CBox& box, const C
+@@ -2057,7 +2067,7 @@ void CHyprOpenGLImpl::renderBorder(CRenderContext& ctx, const CBox& box, const C
  
      const auto& glMatrix = g_pHyprRenderer->projectBoxToTarget(ctx, newBox);
  
@@ -6729,7 +6963,7 @@ index cb2801c..275bbcc 100644
      blend(true);
  
      WP<CShader> shader;
-@@ -2140,7 +2051,7 @@ void CHyprOpenGLImpl::renderBorder(CRenderContext& ctx, const CBox& box, const C
+@@ -2140,7 +2150,7 @@ void CHyprOpenGLImpl::renderBorder(CRenderContext& ctx, const CBox& box, const C
  
      const auto& glMatrix = g_pHyprRenderer->projectBoxToTarget(ctx, newBox);
  
@@ -6738,7 +6972,7 @@ index cb2801c..275bbcc 100644
      blend(true);
  
      WP<CShader> shader;
-@@ -2416,12 +2327,8 @@ bool CHyprOpenGLImpl::saveBufferForMirror(CRenderContext& ctx, const CBox& box)
+@@ -2416,12 +2426,8 @@ bool CHyprOpenGLImpl::saveBufferForMirror(CRenderContext& ctx, const CBox& box)
  }
  
  WP<CShader> CHyprOpenGLImpl::useShader(WP<CShader> prog) {
@@ -6753,7 +6987,7 @@ index cb2801c..275bbcc 100644
      return prog;
  }
  
-@@ -2431,10 +2338,23 @@ void CHyprOpenGLImpl::destroyMonitorResources(PHLMONITORREF pMonitor) {
+@@ -2431,10 +2437,23 @@ void CHyprOpenGLImpl::destroyMonitorResources(PHLMONITORREF pMonitor) {
      if (!g_pHyprOpenGL)
          return;
  
@@ -6781,7 +7015,7 @@ index cb2801c..275bbcc 100644
      }
  
      if (pMonitor)
-@@ -2447,143 +2367,86 @@ void CHyprOpenGLImpl::renderOffToMain(CRenderContext& ctx, SP<IFramebuffer> off)
+@@ -2447,143 +2466,86 @@ void CHyprOpenGLImpl::renderOffToMain(CRenderContext& ctx, SP<IFramebuffer> off)
  }
  
  void CHyprOpenGLImpl::setViewport(GLint x, GLint y, GLsizei width, GLsizei height) {
@@ -6893,7 +7127,8 @@ index cb2801c..275bbcc 100644
 -    m_backend->bindFramebuffer(GL_READ_FRAMEBUFFER, m_readFB);
 -    m_backend->setViewport(m_viewport[0], m_viewport[1], m_viewport[2], m_viewport[3]);
 -}
--
++    const auto DEVICE = m_device.lock();
+ 
 -void CHyprOpenGLImpl::setCapStatus(int cap, bool status) {
 -    const auto getCapIndex = [cap]() {
 -        switch (cap) {
@@ -6903,8 +7138,7 @@ index cb2801c..275bbcc 100644
 -            default: return CAP_STATUS_END;
 -        }
 -    };
-+    const auto DEVICE = m_device.lock();
- 
+-
 -    auto idx = getCapIndex();
 -
 -    if (idx == CAP_STATUS_END) {
@@ -6964,7 +7198,7 @@ index cb2801c..275bbcc 100644
  }
  
  WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, ShaderFeatureFlags features, eTransferFunction sourceTF, eTransferFunction targetTF) {
-@@ -2591,20 +2454,27 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, Shad
+@@ -2591,20 +2553,27 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, Shad
  }
  
  WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, const SShaderVariant& variant) {
@@ -6995,7 +7229,7 @@ index cb2801c..275bbcc 100644
          return it->second;
      }
  
-@@ -2612,8 +2482,254 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, cons
+@@ -2612,8 +2581,254 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, cons
      return it->second;
  }
  
@@ -7251,14 +7485,13 @@ index cb2801c..275bbcc 100644
  }
  
  void SRenderModifData::applyToBox(CBox& box) {
-@@ -2678,9 +2794,17 @@ float SRenderModifData::combinedScale() {
+@@ -2678,9 +2893,17 @@ float SRenderModifData::combinedScale() {
  }
  
  UP<CEGLSync> CEGLSync::create() {
 -    RASSERT(g_pHyprOpenGL->m_exts.EGL_ANDROID_native_fence_sync_ext, "Tried to create an EGL sync when syncs are not supported on the gpu");
 +    auto& device = g_pHyprOpenGL->activeDevice();
- 
--    EGLSyncKHR sync = g_pHyprOpenGL->m_proc.eglCreateSyncKHR(g_pHyprOpenGL->m_eglDisplay, EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
++
 +    if UNLIKELY (!device.explicitSyncSupported()) {
 +        RASSERT(&device != &g_pHyprOpenGL->primaryDevice(), "Tried to create an EGL sync when syncs are not supported on the gpu");
 +        LOG(Log::ERR, "Tried to create an EGL sync on GPU {}, which doesn't support them", device.name());
@@ -7266,12 +7499,13 @@ index cb2801c..275bbcc 100644
 +    }
 +
 +    const auto DISPLAY = device.eglDisplay();
-+
+ 
+-    EGLSyncKHR sync = g_pHyprOpenGL->m_proc.eglCreateSyncKHR(g_pHyprOpenGL->m_eglDisplay, EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
 +    EGLSyncKHR sync = g_pHyprOpenGL->m_proc.eglCreateSyncKHR(DISPLAY, EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
  
      if UNLIKELY (sync == EGL_NO_SYNC_KHR) {
          LOG(Log::ERR, "eglCreateSyncKHR failed");
-@@ -2689,22 +2813,25 @@ UP<CEGLSync> CEGLSync::create() {
+@@ -2689,22 +2912,25 @@ UP<CEGLSync> CEGLSync::create() {
  
      // we need to flush otherwise we might not get a valid fd
      glFlush();
@@ -7302,7 +7536,7 @@ index cb2801c..275bbcc 100644
  
      return eglSync;
  }
-@@ -2713,7 +2840,11 @@ CEGLSync::~CEGLSync() {
+@@ -2713,7 +2939,11 @@ CEGLSync::~CEGLSync() {
      if UNLIKELY (m_sync == EGL_NO_SYNC_KHR)
          return;
  
@@ -7316,7 +7550,7 @@ index cb2801c..275bbcc 100644
  }
  
 diff --git a/src/render/OpenGL.hpp b/src/render/OpenGL.hpp
-index ffaa353..4fa570e 100644
+index ffaa353..4ae0c3c 100644
 --- a/src/render/OpenGL.hpp
 +++ b/src/render/OpenGL.hpp
 @@ -8,12 +8,17 @@
@@ -7399,7 +7633,16 @@ index ffaa353..4fa570e 100644
  
          friend class CHyprOpenGLImpl;
      };
-@@ -214,131 +221,178 @@ namespace Render::GL {
+@@ -189,7 +196,7 @@ namespace Render::GL {
+ 
+         void makeEGLCurrent();
+         bool begin(CRenderContext& ctx, PHLMONITOR, const CRegion& damage, SP<IFramebuffer> fb = nullptr, std::optional<CRegion> finalDamage = {});
+-        void beginSimple(CRenderContext& ctx, PHLMONITOR, const CRegion& damage, SP<IRenderbuffer> rb = nullptr, SP<IFramebuffer> fb = nullptr);
++        bool beginSimple(CRenderContext& ctx, PHLMONITOR, const CRegion& damage, SP<IRenderbuffer> rb = nullptr, SP<IFramebuffer> fb = nullptr);
+         void end(CRenderContext& ctx);
+ 
+         void renderRect(CRenderContext& ctx, const CBox&, const CHyprColor&, SRectRenderData data);
+@@ -214,131 +221,189 @@ namespace Render::GL {
          void bindArrayBuffer(GLuint buffer);
          void bindFramebuffer(GLenum target, GLuint fb);
          // GL implicitly rebinds 0 on every target the deleted fb was bound to, keep the shadow in sync
@@ -7477,7 +7720,9 @@ index ffaa353..4fa570e 100644
 +        // Destroys the context of every secondary GPU that drives no enabled monitor. Runs on its own
 +        // (deferred) after a monitor is disabled or removed.
 +        void releaseUnusedDevices();
-+        void destroyDevice(dev_t device);
++        void destroyDevice(dev_t device, bool contextLost = false);
++        // Clears cached failure/reset state when a secondary DRM GPU is hotplugged.
++        void onGpuAdded(dev_t device);
  
 -        void                                      renderOffToMain(CRenderContext& ctx, SP<IFramebuffer> off);
 -
@@ -7495,27 +7740,29 @@ index ffaa353..4fa570e 100644
 -                                                                   NColorManagement::eTransferFunction sourceTF = Render::SHADER_DEFAULT_TF,
 -                                                                   NColorManagement::eTransferFunction targetTF = Render::SHADER_DEFAULT_TF);
 -        WP<CShader>                               getShaderVariant(Render::ePreparedFragmentShader frag, const Render::SShaderVariant& variant);
--
--        bool                                      m_shadersInitialized = false;
--        SP<SPreparedShaders>                      m_shaders;
 +        struct {
 +            // Emitted right before a secondary GPU's context is destroyed, with that device active and
 +            // current: drop the GL objects made on it.
 +            CSignalT<dev_t> deviceDestroyed;
 +        } m_events;
  
+-        bool                                      m_shadersInitialized = false;
+-        SP<SPreparedShaders>                      m_shaders;
++        // Mirrors of the active device, kept for code that predates per-GPU contexts. Read-only.
++        EGLContext m_eglContext = nullptr;
++        EGLDisplay m_eglDisplay = nullptr;
+ 
 -        Hyprutils::OS::CFileDescriptor            m_gbmFD;
 -        gbm_device*                               m_gbmDevice  = nullptr;
 -        EGLContext                                m_eglContext = nullptr;
 -        EGLDisplay                                m_eglDisplay = nullptr;
 -        EGLDeviceEXT                              m_eglDevice  = nullptr;
-+        // Mirrors of the active device, kept for code that predates per-GPU contexts. Read-only.
-+        EGLContext m_eglContext = nullptr;
-+        EGLDisplay m_eglDisplay = nullptr;
- 
--        std::map<PHLMONITORREF, SP<IFramebuffer>> m_monitorBGFBs;
 +        // Entry points shared by every device (libglvnd dispatches them per vendor).
 +        SGLProcs m_proc;
+ 
+-        std::map<PHLMONITORREF, SP<IFramebuffer>> m_monitorBGFBs;
++        // Extensions of the active device (mirror).
++        SGLExtensions m_exts;
  
 -        struct {
 -            PFNGLEGLIMAGETARGETRENDERBUFFERSTORAGEOESPROC glEGLImageTargetRenderbufferStorageOES = nullptr;
@@ -7534,9 +7781,7 @@ index ffaa353..4fa570e 100644
 -            PFNEGLDUPNATIVEFENCEFDANDROIDPROC             eglDupNativeFenceFDANDROID             = nullptr;
 -            PFNEGLWAITSYNCKHRPROC                         eglWaitSyncKHR                         = nullptr;
 -        } m_proc;
-+        // Extensions of the active device (mirror).
-+        SGLExtensions m_exts;
- 
+-
 -        struct {
 -            bool EXT_read_format_bgra               = false;
 -            bool EXT_color_buffer_half_float        = false;
@@ -7574,6 +7819,13 @@ index ffaa353..4fa570e 100644
 +        std::unordered_map<dev_t, SP<CGLDeviceContext>> m_secondaryDevices;
 +        // secondary GPUs whose context couldn't be created; retried once they drive no monitor
 +        std::unordered_set<dev_t> m_failedDevices;
++        struct SDeviceResetState {
++            uint32_t                              count = 0;
++            std::chrono::steady_clock::time_point windowStart{};
++            std::chrono::steady_clock::time_point retryAfter{};
++        };
++        std::unordered_map<dev_t, SDeviceResetState> m_deviceResetState;
++        SP<CEventLoopTimer>                          m_deviceResetRecoveryTimer;
 +        // never null between the constructor and the destructor
 +        CGLDeviceContext*    m_activeDevice = nullptr;
 +        WP<CGLDeviceContext> m_activeDeviceRef;
@@ -7684,12 +7936,14 @@ index ffaa353..4fa570e 100644
 +        bool                 activateDevice(const SP<CGLDeviceContext>& device);
 +        void                 syncLegacyState();
 +        void                 scheduleDeviceRelease();
++        bool                 handleGraphicsReset(const char* where);
++        void                 handleSecondaryDeviceReset(dev_t device, const char* reason);
 +        void                 ensureShaders();
 +        void                 compileScreenShader(CGLDeviceContext& device);
  
          // for the final shader
          std::array<CTimer, POINTER_PRESSED_HISTORY_LENGTH>   m_pressedHistoryTimers    = {};
-@@ -346,9 +400,6 @@ namespace Render::GL {
+@@ -346,9 +411,6 @@ namespace Render::GL {
          GLint                                                m_pressedHistoryKilled    = 0;
          GLint                                                m_pressedHistoryTouched   = 0;
  
@@ -7699,7 +7953,7 @@ index ffaa353..4fa570e 100644
          void passCMUniforms(WP<CShader>, const NColorManagement::PImageDescription imageDescription, const NColorManagement::PImageDescription targetImageDescription,
                              bool modifySDR, float sdrMinLuminance, int sdrMaxLuminance, const SCMSettings& settings);
          void passCMUniforms(CRenderContext& ctx, WP<CShader>, const NColorManagement::PImageDescription imageDescription,
-@@ -363,6 +414,7 @@ namespace Render::GL {
+@@ -363,6 +425,7 @@ namespace Render::GL {
          void        renderTextureWithBlurInternal(CRenderContext& ctx, SP<ITexture>, const CBox&, const STextureRenderData& data);
  
          friend class IHyprRenderer;
@@ -8028,8 +8282,24 @@ index 0000000..d3e093b
 +    };
 +
 +} // namespace PerGpuProf
+diff --git a/src/render/Renderbuffer.hpp b/src/render/Renderbuffer.hpp
+index e19af22..bb3c858 100644
+--- a/src/render/Renderbuffer.hpp
++++ b/src/render/Renderbuffer.hpp
+@@ -11,7 +11,10 @@ namespace Render {
+         IRenderbuffer(SP<Aquamarine::IBuffer> buffer, uint32_t format);
+         virtual ~IRenderbuffer() = default;
+ 
+-        bool                    good();
++        bool         good();
++        virtual bool isAlive() const {
++            return true;
++        }
+         SP<IFramebuffer>        getFB();
+ 
+         virtual void            bind()   = 0;
 diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
-index a748a54..7dc831e 100644
+index a748a54..2254f57 100644
 --- a/src/render/Renderer.cpp
 +++ b/src/render/Renderer.cpp
 @@ -1,8 +1,10 @@
@@ -8150,14 +8420,18 @@ index a748a54..7dc831e 100644
  bool IHyprRenderer::beginRender(PHLMONITOR pMonitor, CRegion& damage, eRenderMode mode, SP<IHLBuffer> buffer, SP<IFramebuffer> fb, bool simple, const SRenderOptions& options,
                                  std::optional<Monitor::CDamageRing::CTransaction>* damageTransaction) {
      if (m_context.active()) {
-@@ -1864,9 +1889,16 @@ bool IHyprRenderer::beginRender(PHLMONITOR pMonitor, CRegion& damage, eRenderMod
+@@ -1864,9 +1889,20 @@ bool IHyprRenderer::beginRender(PHLMONITOR pMonitor, CRegion& damage, eRenderMod
          return false;
      }
  
 +    // Switch to the monitor's composing GPU BEFORE touching pMonitor->resources() so any lazy
 +    // resource creation/recreation happens in the owning GPU's EGL context.
++    // If a secondary GPU context is temporarily unavailable (e.g. during post-reset cooldown),
++    // skip this frame rather than touching its swapchain/resources on the primary GPU.
 +    const dev_t DEV = compositionDeviceIDFor(pMonitor);
 +    makeDeviceCurrent(DEV);
++    if (DEV != 0 && activeDeviceID() != DEV)
++        return false;
 +
      const auto RESOURCES = pMonitor->resources();
 -    if (!m_context.begin(options.sceneResources ? options.sceneResources : RESOURCES->sceneResources()))
@@ -8168,7 +8442,7 @@ index a748a54..7dc831e 100644
  
      bool              started = false;
      const CScopeGuard cleanup([&] {
-@@ -1874,6 +1906,8 @@ bool IHyprRenderer::beginRender(PHLMONITOR pMonitor, CRegion& damage, eRenderMod
+@@ -1874,6 +1910,8 @@ bool IHyprRenderer::beginRender(PHLMONITOR pMonitor, CRegion& damage, eRenderMod
              abortRender();
      });
  
@@ -8177,7 +8451,18 @@ index a748a54..7dc831e 100644
      if (m_context.readOnlyEffects()) {
          if (mode == RENDER_MODE_NORMAL || (mode == RENDER_MODE_FULL_FAKE ? !fb : !buffer)) {
              LOG(Log::ERR, "Isolated scene resources require an offscreen destination");
-@@ -2255,8 +2289,14 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
+@@ -1965,7 +2003,10 @@ void IHyprRenderer::abortRender() {
+     if (m_context.m_swapchainAcquired)
+         m_context.m_data.pMonitor->m_output->swapchain->rollback();
+ 
++    const dev_t GPU = m_context.m_gpuDevice;
+     finishRender();
++    if (GPU != 0)
++        makeDeviceCurrent(0);
+ }
+ 
+ void IHyprRenderer::finishRender() {
+@@ -2255,8 +2296,14 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
          return;
  
      // Hooks outside a render session must not re-enter monitor orchestration.
@@ -8194,23 +8479,37 @@ index a748a54..7dc831e 100644
  
      static std::chrono::high_resolution_clock::time_point renderStart        = std::chrono::high_resolution_clock::now();
      static std::chrono::high_resolution_clock::time_point renderStartOverlay = std::chrono::high_resolution_clock::now();
-@@ -3391,9 +3431,13 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(PHLWINDOW pWindow, eSceneMode mod
+@@ -3306,8 +3353,11 @@ void IHyprRenderer::initiateManualCrash() {
+ SP<IRenderbuffer> IHyprRenderer::getOrCreateRenderbuffer(SP<Aquamarine::IBuffer> buffer, uint32_t fmt) {
+     auto it = std::ranges::find_if(m_renderbuffers, [&](const auto& other) { return other->m_hlBuffer == buffer; });
+ 
+-    if (it != m_renderbuffers.end())
+-        return *it;
++    if (it != m_renderbuffers.end()) {
++        if ((*it)->isAlive())
++            return *it;
++        m_renderbuffers.erase(it);
++    }
+ 
+     auto buf = getOrCreateRenderbufferInternal(buffer, fmt);
+ 
+@@ -3391,9 +3441,13 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(PHLWINDOW pWindow, eSceneMode mod
      // we need to "damage" the entire monitor
      // so that we render the entire window
      // this is temporary, doesn't mess with the actual damage
 -    CRegion    fakeDamage{0, 0, sc<int>(PMONITOR->m_transformedSize.x), sc<int>(PMONITOR->m_transformedSize.y)};
 +    CRegion     fakeDamage{0, 0, sc<int>(PMONITOR->m_transformedSize.x), sc<int>(PMONITOR->m_transformedSize.y)};
- 
--    const auto PFRAMEBUFFER = createFB(WORKSPACE ? "workspace window snapshot" : "window snapshot");
++
 +    const dev_t PREV_DEV = activeDeviceID();
 +    makeDeviceCurrent(deviceIDFor(PMONITOR));
 +    const CScopeGuard restoreDev([this, PREV_DEV] { makeDeviceCurrent(PREV_DEV); });
-+
+ 
+-    const auto PFRAMEBUFFER = createFB(WORKSPACE ? "workspace window snapshot" : "window snapshot");
 +    const auto        PFRAMEBUFFER = createFB(WORKSPACE ? "workspace window snapshot" : "window snapshot");
  
      if (!PFRAMEBUFFER->alloc(PMONITOR->m_transformedSize.x, PMONITOR->m_transformedSize.y, WORKSPACE ? DRM_FORMAT_ARGB8888 : snapshotFormat(PMONITOR)))
          return nullptr;
-@@ -3449,9 +3493,13 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(PHLLS pLayer) {
+@@ -3449,9 +3503,13 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(PHLLS pLayer) {
      // we need to "damage" the entire monitor
      // so that we render the entire window
      // this is temporary, doesn't mess with the actual damage
@@ -8226,7 +8525,7 @@ index a748a54..7dc831e 100644
  
      PFRAMEBUFFER->alloc(PMONITOR->m_transformedSize.x, PMONITOR->m_transformedSize.y, snapshotFormat(PMONITOR));
      PFRAMEBUFFER->setImageDescription(PMONITOR->workBufferImageDescription());
-@@ -3508,9 +3556,13 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(WP<Desktop::View::CPopup> popup,
+@@ -3508,9 +3566,13 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(WP<Desktop::View::CPopup> popup,
  
      LOG(Log::DEBUG, "renderer: making a snapshot of {:x}", rc<uintptr_t>(popup.get()));
  
@@ -8242,7 +8541,7 @@ index a748a54..7dc831e 100644
  
      if (!PFRAMEBUFFER->alloc(PMONITOR->m_transformedSize.x, PMONITOR->m_transformedSize.y, WORKSPACE ? DRM_FORMAT_ARGB8888 : snapshotFormat(PMONITOR)))
          return nullptr;
-@@ -3563,8 +3615,10 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(WP<Desktop::View::CPopup> popup,
+@@ -3563,8 +3625,10 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(WP<Desktop::View::CPopup> popup,
              if (s->m_current.size.x < 1 || s->m_current.size.y < 1)
                  return;
  
@@ -8296,7 +8595,7 @@ index a5307fa..d1a19f2 100644
          virtual std::vector<uint64_t>   getDRMFormatModifiers(DRMFormat format)                                                                                              = 0;
          virtual SP<IFramebuffer>        createFB(const std::string& name = "")                                                                                               = 0;
 diff --git a/src/render/Shader.cpp b/src/render/Shader.cpp
-index 5a49d13..302ae2b 100644
+index 5a49d13..e1e889e 100644
 --- a/src/render/Shader.cpp
 +++ b/src/render/Shader.cpp
 @@ -73,6 +73,23 @@ GLuint CShader::compileShader(const GLuint& type, std::string src, bool dynamic,
@@ -8323,7 +8622,20 @@ index 5a49d13..302ae2b 100644
  bool CShader::createProgram(const std::string& vert, const std::string& frag, bool dynamic, bool silent) {
      auto vertCompiled = compileShader(GL_VERTEX_SHADER, vert, dynamic, silent);
      if (dynamic) {
-@@ -511,6 +528,7 @@ void CShader::destroy() {
+@@ -484,6 +501,12 @@ void CShader::setUniform4fv(eShaderUniform location, GLsizei count, const std::v
+     setUniformfv(location, count, value, 4);
+ }
+ 
++void CShader::abandon() {
++    uniformStatus.fill(std::monostate());
++    m_uniformLocations.fill(-1);
++    m_program = 0;
++}
++
+ void CShader::destroy() {
+     uniformStatus.fill(std::monostate());
+ 
+@@ -511,6 +534,7 @@ void CShader::destroy() {
      if (shaderUvVbo)
          glDeleteBuffers(1, &shaderUvVbo);
  
@@ -8332,17 +8644,43 @@ index 5a49d13..302ae2b 100644
      m_program = 0;
  }
 diff --git a/src/render/Shader.hpp b/src/render/Shader.hpp
-index 1d8feb9..becf90f 100644
+index 1d8feb9..163075d 100644
 --- a/src/render/Shader.hpp
 +++ b/src/render/Shader.hpp
-@@ -168,6 +168,7 @@ class CShader {
+@@ -167,18 +167,21 @@ class CShader {
+     CShader();
      ~CShader();
  
-     bool   createProgram(const std::string& vert, const std::string& frag, bool dynamic = false, bool silent = false);
-+    bool   adoptProgram(GLuint prog);
-     void   setUniformInt(eShaderUniform location, GLint v0);
-     void   setUniformFloat(eShaderUniform location, GLfloat v0);
-     void   setUniformFloat2(eShaderUniform location, GLfloat v0, GLfloat v1);
+-    bool   createProgram(const std::string& vert, const std::string& frag, bool dynamic = false, bool silent = false);
+-    void   setUniformInt(eShaderUniform location, GLint v0);
+-    void   setUniformFloat(eShaderUniform location, GLfloat v0);
+-    void   setUniformFloat2(eShaderUniform location, GLfloat v0, GLfloat v1);
+-    void   setUniformFloat3(eShaderUniform location, GLfloat v0, GLfloat v1, GLfloat v2);
+-    void   setUniformFloat4(eShaderUniform location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3);
+-    void   setUniformMatrix3fv(eShaderUniform location, GLsizei count, GLboolean transpose, std::array<GLfloat, 9> value);
+-    void   setUniformMatrix4x2fv(eShaderUniform location, GLsizei count, GLboolean transpose, std::array<GLfloat, 8> value);
+-    void   setUniform1fv(eShaderUniform location, GLsizei count, const std::vector<float>& value);
+-    void   setUniform2fv(eShaderUniform location, GLsizei count, const std::vector<float>& value);
+-    void   setUniform4fv(eShaderUniform location, GLsizei count, const std::vector<float>& value);
+-    void   destroy();
++    bool createProgram(const std::string& vert, const std::string& frag, bool dynamic = false, bool silent = false);
++    bool adoptProgram(GLuint prog);
++    void setUniformInt(eShaderUniform location, GLint v0);
++    void setUniformFloat(eShaderUniform location, GLfloat v0);
++    void setUniformFloat2(eShaderUniform location, GLfloat v0, GLfloat v1);
++    void setUniformFloat3(eShaderUniform location, GLfloat v0, GLfloat v1, GLfloat v2);
++    void setUniformFloat4(eShaderUniform location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3);
++    void setUniformMatrix3fv(eShaderUniform location, GLsizei count, GLboolean transpose, std::array<GLfloat, 9> value);
++    void setUniformMatrix4x2fv(eShaderUniform location, GLsizei count, GLboolean transpose, std::array<GLfloat, 8> value);
++    void setUniform1fv(eShaderUniform location, GLsizei count, const std::vector<float>& value);
++    void setUniform2fv(eShaderUniform location, GLsizei count, const std::vector<float>& value);
++    void setUniform4fv(eShaderUniform location, GLsizei count, const std::vector<float>& value);
++    void destroy();
++    // Drop GL handles without issuing GL calls (used when the owning EGL context was lost).
++    void   abandon();
+     GLuint program() const;
+     GLint  getUniformLocation(eShaderUniform location) const;
+     int    getInitialTime() const;
 diff --git a/src/render/Texture.hpp b/src/render/Texture.hpp
 index 473e5ad..853a13d 100644
 --- a/src/render/Texture.hpp
@@ -8448,10 +8786,10 @@ index 6b2afb1..6947a66 100644
  };
 diff --git a/src/render/gl/GLDeviceContext.cpp b/src/render/gl/GLDeviceContext.cpp
 new file mode 100644
-index 0000000..2d049e9
+index 0000000..0a804cf
 --- /dev/null
 +++ b/src/render/gl/GLDeviceContext.cpp
-@@ -0,0 +1,765 @@
+@@ -0,0 +1,797 @@
 +#include "GLDeviceContext.hpp"
 +#include "../OpenGL.hpp"
 +#include "../../config/ConfigValue.hpp"
@@ -8539,18 +8877,24 @@ index 0000000..2d049e9
 +        // CHyprOpenGLImpl releases these first, with this device active. If anything is left, free it in
 +        // this context: deleting GL names while another GPU's context is current would hit that GPU's objects.
 +        if (m_shaders || (m_finalScreenShader && m_finalScreenShader->program()) || !m_monitorBGFBs.empty()) {
-+            LOG(Log::WARN, "GL device {} destroyed with live GL objects, releasing them in its own context", m_name);
++            if (m_contextLost) {
++                releaseGLResources(true);
++            } else {
++                LOG(Log::WARN, "GL device {} destroyed with live GL objects, releasing them in its own context", m_name);
 +
-+            const auto PREVDISPLAY = eglGetCurrentDisplay();
-+            const auto PREVCONTEXT = eglGetCurrentContext();
-+            const auto PREVDRAW    = eglGetCurrentSurface(EGL_DRAW);
-+            const auto PREVREAD    = eglGetCurrentSurface(EGL_READ);
++                const auto PREVDISPLAY = eglGetCurrentDisplay();
++                const auto PREVCONTEXT = eglGetCurrentContext();
++                const auto PREVDRAW    = eglGetCurrentSurface(EGL_DRAW);
++                const auto PREVREAD    = eglGetCurrentSurface(EGL_READ);
 +
-+            if (makeCurrent())
-+                releaseGLResources();
++                if (makeCurrent())
++                    releaseGLResources(false);
++                else
++                    releaseGLResources(true);
 +
-+            if (PREVCONTEXT != EGL_NO_CONTEXT && PREVCONTEXT != m_eglContext)
-+                eglMakeCurrent(PREVDISPLAY, PREVDRAW, PREVREAD, PREVCONTEXT);
++                if (PREVCONTEXT != EGL_NO_CONTEXT && PREVCONTEXT != m_eglContext)
++                    eglMakeCurrent(PREVDISPLAY, PREVDRAW, PREVREAD, PREVCONTEXT);
++            }
 +        }
 +
 +        if (isCurrent())
@@ -9015,7 +9359,15 @@ index 0000000..2d049e9
 +}
 +
 +bool CGLDeviceContext::isValid() const {
-+    return m_eglDisplay != EGL_NO_DISPLAY && m_eglContext != EGL_NO_CONTEXT;
++    return m_eglDisplay != EGL_NO_DISPLAY && m_eglContext != EGL_NO_CONTEXT && !m_contextLost;
++}
++
++bool CGLDeviceContext::isContextLost() const {
++    return m_contextLost;
++}
++
++void CGLDeviceContext::markContextLost() {
++    m_contextLost = true;
 +}
 +
 +dev_t CGLDeviceContext::deviceID() const {
@@ -9054,7 +9406,10 @@ index 0000000..2d049e9
 +        return true;
 +
 +    if (eglMakeCurrent(m_eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, m_eglContext) != EGL_TRUE) {
-+        LOG(Log::ERR, "GL device {}: eglMakeCurrent failed: 0x{:x}", m_name, eglGetError());
++        const EGLint ERR = eglGetError();
++        if (ERR == EGL_CONTEXT_LOST)
++            m_contextLost = true;
++        LOG(Log::ERR, "GL device {}: eglMakeCurrent failed: 0x{:x}{}", m_name, ERR, ERR == EGL_CONTEXT_LOST ? " (EGL_CONTEXT_LOST)" : "");
 +        return false;
 +    }
 +
@@ -9202,27 +9557,42 @@ index 0000000..2d049e9
 +    m_currentProgram = program;
 +}
 +
-+void CGLDeviceContext::releaseGLResources() {
++void CGLDeviceContext::releaseGLResources(bool contextLost) {
 +    m_monitorBGFBs.clear();
 +
-+    // CShader::destroy() deletes its program and VAOs in the current context
-+    if (m_finalScreenShader)
-+        m_finalScreenShader->destroy();
++    if (contextLost) {
++        if (m_finalScreenShader)
++            m_finalScreenShader->abandon();
++        if (m_shaders) {
++            for (auto& variantMap : m_shaders->fragVariants) {
++                for (auto& [_, shader] : variantMap) {
++                    if (shader)
++                        shader->abandon();
++                }
++            }
++        }
++    } else {
++        // CShader::destroy() deletes its program and VAOs in the current context
++        if (m_finalScreenShader)
++            m_finalScreenShader->destroy();
++    }
++
 +    m_finalScreenShader = makeShared<CShader>();
 +    m_shaders.reset();
 +
 +    m_shaderGeneration       = 0;
 +    m_screenShaderGeneration = 0;
 +
-+    glUseProgram(0);
++    if (!contextLost)
++        glUseProgram(0);
 +    m_currentProgram = 0;
 +}
 diff --git a/src/render/gl/GLDeviceContext.hpp b/src/render/gl/GLDeviceContext.hpp
 new file mode 100644
-index 0000000..b165cab
+index 0000000..63c9b6c
 --- /dev/null
 +++ b/src/render/gl/GLDeviceContext.hpp
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,208 @@
 +#pragma once
 +
 +#include "../../defines.hpp"
@@ -9331,6 +9701,8 @@ index 0000000..b165cab
 +        const std::string& initError() const;
 +
 +        bool               isValid() const;
++        bool               isContextLost() const;
++        void               markContextLost();
 +        dev_t              deviceID() const;
 +        int                drmFD() const;
 +        EGLDisplay         eglDisplay() const;
@@ -9361,8 +9733,9 @@ index 0000000..b165cab
 +        void setScissorBox(const CBox& box);
 +        void useProgram(GLuint program);
 +
-+        // Drops the GL objects owned here (shaders, scratch FBOs). This context must be current.
-+        void releaseGLResources();
++        // Drops the GL objects owned here (shaders, scratch FBOs). When contextLost is false this
++        // context must be current; when true, handles are abandoned without issuing GL calls.
++        void releaseGLResources(bool contextLost = false);
 +
 +      private:
 +        bool                                 fail(const std::string& error);
@@ -9383,6 +9756,7 @@ index 0000000..b165cab
 +        eEGLContextVersion                   m_eglContextVersion = EGL_CONTEXT_GLES_3_2;
 +        const SGLProcs*                      m_procs             = nullptr;
 +        bool                                 m_terminateDisplay  = false;
++        bool                                 m_contextLost       = false;
 +        std::string                          m_name;
 +        std::string                          m_initError;
 +
@@ -9429,10 +9803,10 @@ index 0000000..b165cab
 +}
 diff --git a/src/render/gl/GLForeignTexture.cpp b/src/render/gl/GLForeignTexture.cpp
 new file mode 100644
-index 0000000..16ad860
+index 0000000..b3d29ed
 --- /dev/null
 +++ b/src/render/gl/GLForeignTexture.cpp
-@@ -0,0 +1,1549 @@
+@@ -0,0 +1,1576 @@
 +#include "GLForeignTexture.hpp"
 +#include "GLVulkanCopy.hpp"
 +#include "../PerGpuProf.hpp"
@@ -9471,9 +9845,20 @@ index 0000000..16ad860
 +    return opaque ? DRM_FORMAT_XBGR8888 : DRM_FORMAT_ABGR8888;
 +}
 +
-+// A GBM device per source GPU for the staging buffers, on a dup of its DRM fd. Kept until exit.
++// A GBM device per source GPU for the staging buffers, on a dup of its DRM fd.
++// Torn down on deviceDestroyed so hot-unplugged or reset GPUs never leave stale fds/gbm_devices.
 +static gbm_device* gbmFor(const CGLDeviceContext& device) {
 +    static std::unordered_map<dev_t, std::pair<CFileDescriptor, gbm_device*>> devices;
++    static CHyprSignalListener                                                destroyedListener;
++    if (!destroyedListener && g_pHyprOpenGL) {
++        destroyedListener = g_pHyprOpenGL->m_events.deviceDestroyed.listen([](dev_t destroyedDev) {
++            if (auto it = devices.find(destroyedDev); it != devices.end()) {
++                if (it->second.second)
++                    gbm_device_destroy(it->second.second);
++                devices.erase(it);
++            }
++        });
++    }
 +
 +    auto& [fd, gbm] = devices[device.deviceID()];
 +    if (!fd.isValid() && device.drmFD() >= 0) {
@@ -9968,9 +10353,12 @@ index 0000000..16ad860
 +                    auto it = m.find(destroyedDev);
 +                    if (it == m.end())
 +                        return;
-+                    for (auto& e : it->second) {
-+                        if (e.pbo)
-+                            glDeleteBuffers(1, &e.pbo);
++                    const auto dev = g_pHyprOpenGL->deviceContext(destroyedDev).lock();
++                    if (dev && dev->isValid() && dev->isCurrent()) {
++                        for (auto& e : it->second) {
++                            if (e.pbo)
++                                glDeleteBuffers(1, &e.pbo);
++                        }
 +                    }
 +                    m.erase(it);
 +                });
@@ -10905,8 +11293,21 @@ index 0000000..16ad860
 +    }
 +
 +    struct pollfd pfd{.fd = m_zcInFlight.ready.get(), .events = POLLIN, .revents = 0};
-+    if (::poll(&pfd, 1, 0) <= 0)
++    const int     pollRet = ::poll(&pfd, 1, 0);
++    if (pollRet < 0 || (pollRet > 0 && (pfd.revents & (POLLERR | POLLNVAL)))) {
++        LOG(Log::WARN, "CGLForeignTexture: in-flight cross-GPU fence errored (revents=0x{:x}), cancelling", pfd.revents);
++        cancelZeroCopyInFlight();
++        invalidate();
++        return false;
++    }
++    if (pollRet == 0) {
++        if ((std::chrono::steady_clock::now() - m_zcInFlight.startedAt) > std::chrono::milliseconds(500)) {
++            LOG(Log::WARN, "CGLForeignTexture: in-flight cross-GPU fence timed out (>500ms, possible GPU reset), cancelling");
++            cancelZeroCopyInFlight();
++            invalidate();
++        }
 +        return false; // Source GPU still working — do not make destination GPU wait
++    }
 +
 +    auto& pool = sharedPoolFor(m_zcInFlight.srcDevID, m_zcInFlight.dstDevID);
 +    if (!pool.active || pool.generation != m_zcInFlight.poolGen || m_zcInFlight.slotIdx >= pool.slots.size()) {
@@ -11180,7 +11581,7 @@ index 1927504..26426fd 100644
          friend class CGLRenderbuffer;
      };
 diff --git a/src/render/gl/GLRenderbuffer.cpp b/src/render/gl/GLRenderbuffer.cpp
-index efd0e73..8a085cc 100644
+index efd0e73..b5cf59a 100644
 --- a/src/render/gl/GLRenderbuffer.cpp
 +++ b/src/render/gl/GLRenderbuffer.cpp
 @@ -1,4 +1,5 @@
@@ -11234,8 +11635,17 @@ index efd0e73..8a085cc 100644
      m_framebuffer->bind();
      glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, m_rbo);
  
+@@ -71,3 +76,8 @@ void CGLRenderbuffer::bind() {
+ void CGLRenderbuffer::unbind() {
+     GLFB(m_framebuffer)->unbind();
+ }
++
++bool CGLRenderbuffer::isAlive() const {
++    const auto DEV = m_deviceContext.lock();
++    return DEV && DEV->isValid();
++}
 diff --git a/src/render/gl/GLRenderbuffer.hpp b/src/render/gl/GLRenderbuffer.hpp
-index 4e60431..7010f25 100644
+index 4e60431..4c06dec 100644
 --- a/src/render/gl/GLRenderbuffer.hpp
 +++ b/src/render/gl/GLRenderbuffer.hpp
 @@ -3,8 +3,11 @@
@@ -11250,8 +11660,11 @@ index 4e60431..7010f25 100644
      class CGLRenderbuffer : public IRenderbuffer {
        public:
          CGLRenderbuffer(SP<Aquamarine::IBuffer> buffer, uint32_t format);
-@@ -14,7 +17,8 @@ namespace Render::GL {
+@@ -12,9 +15,11 @@ namespace Render::GL {
+ 
+         void bind() override;
          void unbind() override;
++        bool isAlive() const override;
  
        private:
 -        void*  m_image = nullptr;
@@ -12265,10 +12678,10 @@ index e29966a..eb98259 100644
              TEXTURE_PAR_WRAP_S = 0,
 diff --git a/src/render/gl/GLVulkanCopy.cpp b/src/render/gl/GLVulkanCopy.cpp
 new file mode 100644
-index 0000000..96c96fb
+index 0000000..39553b6
 --- /dev/null
 +++ b/src/render/gl/GLVulkanCopy.cpp
-@@ -0,0 +1,939 @@
+@@ -0,0 +1,1010 @@
 +#include "GLVulkanCopy.hpp"
 +#include "../OpenGL.hpp"
 +#include "../../debug/log/Logger.hpp"
@@ -12277,6 +12690,7 @@ index 0000000..96c96fb
 +#include <algorithm>
 +#include <array>
 +#include <atomic>
++#include <chrono>
 +#include <cmath>
 +#include <dlfcn.h>
 +#include <drm_fourcc.h>
@@ -12471,9 +12885,9 @@ index 0000000..96c96fb
 +            s.poolGen = 0;
 +        }
 +
-+        void destroyLocked() {
++        void destroyLocked(bool skipWaitIdle = false) {
 +            if (device) {
-+                if (deviceWaitIdle)
++                if (deviceWaitIdle && !skipWaitIdle)
 +                    deviceWaitIdle(device);
 +                for (auto& e : srcCache) {
 +                    if (e.img && destroyImage)
@@ -12508,10 +12922,10 @@ index 0000000..96c96fb
 +            initialized.store(false);
 +        }
 +
-+        void destroy() {
++        void destroy(bool skipWaitIdle = false) {
 +            cancelled.store(true);
 +            std::lock_guard<std::mutex> lk(initMtx);
-+            destroyLocked();
++            destroyLocked(skipWaitIdle);
 +        }
 +
 +        bool init(dev_t targetDev) {
@@ -12709,16 +13123,19 @@ index 0000000..96c96fb
 +            return true;
 +        }
 +
-+        bool ensureDstSlot(SVkSlot& s, uint64_t poolGen, int dstDmabufFd, uint32_t dstStride, uint32_t dstH) {
++        VkResult ensureDstSlot(SVkSlot& s, uint64_t poolGen, int dstDmabufFd, uint32_t dstStride, uint32_t dstH) {
 +            if (s.dstBuf && s.poolGen == poolGen)
-+                return true;
++                return VK_SUCCESS;
 +
 +            releaseSlotDst(s);
 +
 +            VkMemoryFdPropertiesKHR fdProps{};
 +            fdProps.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR;
-+            if (getMemoryFdProps(device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, dstDmabufFd, &fdProps) != VK_SUCCESS || fdProps.memoryTypeBits == 0)
-+                return false;
++            VkResult res  = getMemoryFdProps(device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, dstDmabufFd, &fdProps);
++            if (res != VK_SUCCESS)
++                return res;
++            if (fdProps.memoryTypeBits == 0)
++                return VK_ERROR_UNKNOWN;
 +
 +            VkExternalMemoryBufferCreateInfo extBuf{};
 +            extBuf.sType       = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
@@ -12731,21 +13148,22 @@ index 0000000..96c96fb
 +            bci.usage       = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 +            bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 +
-+            if (createBuffer(device, &bci, nullptr, &s.dstBuf) != VK_SUCCESS)
-+                return false;
++            res = createBuffer(device, &bci, nullptr, &s.dstBuf);
++            if (res != VK_SUCCESS)
++                return res;
 +
 +            VkMemoryRequirements req{};
 +            getBufferMemReqs(device, s.dstBuf, &req);
 +            const uint32_t compat = req.memoryTypeBits & fdProps.memoryTypeBits;
 +            if (compat == 0) {
 +                releaseSlotDst(s);
-+                return false;
++                return VK_ERROR_UNKNOWN;
 +            }
 +
 +            const int dupFd = fcntl(dstDmabufFd, F_DUPFD_CLOEXEC, 0);
 +            if (dupFd < 0) {
 +                releaseSlotDst(s);
-+                return false;
++                return VK_ERROR_UNKNOWN;
 +            }
 +
 +            VkMemoryDedicatedAllocateInfo ded{};
@@ -12764,19 +13182,21 @@ index 0000000..96c96fb
 +            mai.allocationSize  = req.size;
 +            mai.memoryTypeIndex = sc<uint32_t>(__builtin_ctz(compat));
 +
-+            if (allocateMemory(device, &mai, nullptr, &s.dstMem) != VK_SUCCESS) {
++            res = allocateMemory(device, &mai, nullptr, &s.dstMem);
++            if (res != VK_SUCCESS) {
 +                close(dupFd);
 +                releaseSlotDst(s);
-+                return false;
++                return res;
 +            }
 +
-+            if (bindBufferMemory(device, s.dstBuf, s.dstMem, 0) != VK_SUCCESS) {
++            res = bindBufferMemory(device, s.dstBuf, s.dstMem, 0);
++            if (res != VK_SUCCESS) {
 +                releaseSlotDst(s);
-+                return false;
++                return res;
 +            }
 +
 +            s.poolGen = poolGen;
-+            return true;
++            return VK_SUCCESS;
 +        }
 +    };
 +
@@ -12787,6 +13207,48 @@ index 0000000..96c96fb
 +            destroyedListener = g_pHyprOpenGL->m_events.deviceDestroyed.listen([](dev_t destroyedDev) { CGLVulkanCopy::releaseDevice(destroyedDev); });
 +        }
 +        return map;
++    }
++
++    struct SVkResetBackoff {
++        uint32_t                              count = 0;
++        std::chrono::steady_clock::time_point windowStart{};
++        std::chrono::steady_clock::time_point retryAfter{};
++        bool                                  permanentlyFailed = false;
++    };
++
++    std::unordered_map<dev_t, SVkResetBackoff>& resetBackoffMap() {
++        static std::unordered_map<dev_t, SVkResetBackoff> map;
++        return map;
++    }
++
++    eVkCopyResult handleDeviceLost(dev_t srcDevID, const char* where) {
++        auto&      backoff = resetBackoffMap()[srcDevID];
++        const auto NOW     = std::chrono::steady_clock::now();
++        if (backoff.count == 0 || (NOW - backoff.windowStart) > std::chrono::seconds(10)) {
++            backoff.windowStart = NOW;
++            backoff.count       = 1;
++        } else {
++            ++backoff.count;
++        }
++
++        constexpr uint32_t MAX_VK_RESETS = 5;
++        LOG(Log::ERR, "CGLVulkanCopy: VK_ERROR_DEVICE_LOST on dev {:x} during {} [{}/{} in 10s] — tearing down VkDevice", srcDevID, where, backoff.count, MAX_VK_RESETS);
++
++        auto& map = deviceMap();
++        if (auto it = map.find(srcDevID); it != map.end()) {
++            if (it->second)
++                it->second->destroy(/*skipWaitIdle=*/true);
++            map.erase(it);
++        }
++
++        if (backoff.count > MAX_VK_RESETS) {
++            backoff.permanentlyFailed = true;
++            LOG(Log::ERR, "CGLVulkanCopy: dev {:x} exceeded device-lost threshold, disabling Vulkan copy until device reset/reconnect", srcDevID);
++            return eVkCopyResult::FAILED;
++        }
++
++        backoff.retryAfter = NOW + std::chrono::milliseconds(500);
++        return eVkCopyResult::BUSY;
 +    }
 +
 +    std::shared_ptr<SVkDeviceState> getOrCreateState(dev_t devID) {
@@ -12828,6 +13290,7 @@ index 0000000..96c96fb
 +}
 +
 +void CGLVulkanCopy::releaseDevice(dev_t devID) {
++    resetBackoffMap().erase(devID);
 +    auto& map = deviceMap();
 +    if (auto it = map.find(devID); it != map.end()) {
 +        if (it->second)
@@ -12853,6 +13316,13 @@ index 0000000..96c96fb
 +    if (W == 0 || H == 0 || H > dstH || W * 4 > dstStride)
 +        return eVkCopyResult::FAILED;
 +
++    if (const auto IT = resetBackoffMap().find(srcDevID); IT != resetBackoffMap().end()) {
++        if (IT->second.permanentlyFailed)
++            return eVkCopyResult::FAILED;
++        if (std::chrono::steady_clock::now() < IT->second.retryAfter)
++            return eVkCopyResult::BUSY;
++    }
++
 +    auto  stPtr = getOrCreateState(srcDevID);
 +    auto& st    = *stPtr;
 +    if (st.failed.load())
@@ -12864,10 +13334,16 @@ index 0000000..96c96fb
 +
 +    // Reap any already-completed slots non-blockingly so double-buffered clients receive wl_buffer.release promptly.
 +    for (auto& other : st.slots) {
-+        if (other.inFlight && st.waitForFences(st.device, 1, &other.fence, VK_TRUE, 0) == VK_SUCCESS) {
-+            st.resetFences(st.device, 1, &other.fence);
-+            other.inFlight = false;
-+            st.retireSlotPrev(other);
++        if (other.inFlight) {
++            const VkResult waitRes = st.waitForFences(st.device, 1, &other.fence, VK_TRUE, 0);
++            if (waitRes == VK_ERROR_DEVICE_LOST)
++                return handleDeviceLost(srcDevID, "waitForFences");
++            if (waitRes == VK_SUCCESS) {
++                if (st.resetFences(st.device, 1, &other.fence) == VK_ERROR_DEVICE_LOST)
++                    return handleDeviceLost(srcDevID, "resetFences");
++                other.inFlight = false;
++                st.retireSlotPrev(other);
++            }
 +        }
 +    }
 +
@@ -12875,8 +13351,8 @@ index 0000000..96c96fb
 +    if (s.inFlight)
 +        return eVkCopyResult::BUSY; // Never stall the main loop waiting on Thunderbolt DMA
 +
-+    if (!st.ensureDstSlot(s, poolGen, dstDmabufFd, dstStride, dstH))
-+        return eVkCopyResult::FAILED;
++    if (const VkResult dstRes = st.ensureDstSlot(s, poolGen, dstDmabufFd, dstStride, dstH); dstRes != VK_SUCCESS)
++        return dstRes == VK_ERROR_DEVICE_LOST ? handleDeviceLost(srcDevID, "ensureDstSlot") : eVkCopyResult::FAILED;
 +
 +    // Look up cached imported VkImage by dmabuf kernel inode (dmabuf_fs st_ino) to avoid per-frame
 +    // vkCreateImage/vkAllocateMemory/vkDestroyImage overhead across the client's 3-4 buffer ring.
@@ -13147,12 +13623,12 @@ index 0000000..96c96fb
 +        si.pWaitDstStageMask  = &waitStage;
 +    }
 +
-+    if (st.queueSubmit(st.transferQueue, 1, &si, s.fence) != VK_SUCCESS) {
++    if (const VkResult submitRes = st.queueSubmit(st.transferQueue, 1, &si, s.fence); submitRes != VK_SUCCESS) {
 +        if (waitSem)
 +            st.destroySemaphore(st.device, waitSem, nullptr);
 +        st.destroySemaphore(st.device, sem, nullptr);
 +        destroyUncachedSrc();
-+        return eVkCopyResult::FAILED;
++        return submitRes == VK_ERROR_DEVICE_LOST ? handleDeviceLost(srcDevID, "queueSubmit") : eVkCopyResult::FAILED;
 +    }
 +
 +    s.inFlight       = true;
@@ -13170,9 +13646,9 @@ index 0000000..96c96fb
 +    getFd.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
 +
 +    int syncFd = -1;
-+    if (st.getSemaphoreFdKHR(st.device, &getFd, &syncFd) != VK_SUCCESS || syncFd < 0) {
++    if (const VkResult fdRes = st.getSemaphoreFdKHR(st.device, &getFd, &syncFd); fdRes != VK_SUCCESS || syncFd < 0) {
 +        s.prevSrcBufRef = {};
-+        return eVkCopyResult::FAILED;
++        return fdRes == VK_ERROR_DEVICE_LOST ? handleDeviceLost(srcDevID, "getSemaphoreFdKHR") : eVkCopyResult::FAILED;
 +    }
 +
 +    // Watch a dup of syncFd on the event loop so prevSrcBufRef (wl_buffer.release) is released
@@ -13193,8 +13669,16 @@ index 0000000..96c96fb
 +                if (!slot.inFlight || slot.submitGen != gen)
 +                    return;
 +                slot.waiter.reset(); // EventLoopManager removes this waiter right after callback returns
-+                if (devSt.waitForFences(devSt.device, 1, &slot.fence, VK_TRUE, 0) == VK_SUCCESS) {
-+                    devSt.resetFences(devSt.device, 1, &slot.fence);
++                const VkResult waitRes = devSt.waitForFences(devSt.device, 1, &slot.fence, VK_TRUE, 0);
++                if (waitRes == VK_ERROR_DEVICE_LOST) {
++                    handleDeviceLost(srcDevID, "doOnReadable:waitForFences");
++                    return;
++                }
++                if (waitRes == VK_SUCCESS) {
++                    if (devSt.resetFences(devSt.device, 1, &slot.fence) == VK_ERROR_DEVICE_LOST) {
++                        handleDeviceLost(srcDevID, "doOnReadable:resetFences");
++                        return;
++                    }
 +                    slot.inFlight = false;
 +                    devSt.retireSlotPrev(slot);
 +                } else {

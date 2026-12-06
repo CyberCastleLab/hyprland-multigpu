@@ -1164,7 +1164,7 @@
       <div class="brand-title"><span class="brand-dot"></span> Hyprland Multi-GPU</div>
       <button class="theme-btn" onclick="toggleTheme()" title="Toggle light/dark theme">◐</button>
     </div>
-    <div class="brand-sub">Hyprland 0.57.2 @ 76ad5a5<br>Aquamarine 0.16.0 @ c271bcc</div>
+    <div class="brand-sub">Hyprland 0.57.2 @ 585f286<br>Aquamarine 0.16.0 @ 22383c2</div>
   </div>
 
   <div class="search-box">
@@ -1206,8 +1206,8 @@
     <div class="hero">
       <div class="hero-badges">
         <span class="badge b-green">TAG bom-20261206-1</span>
-        <span class="badge b-cyan">Hyprland 76ad5a5</span>
-        <span class="badge b-violet">Aquamarine c271bcc (6 files)</span>
+        <span class="badge b-cyan">Hyprland 585f286</span>
+        <span class="badge b-violet">Aquamarine 22383c2 (8 files)</span>
         <span class="badge b-amber">BSD-3-Clause</span>
       </div>
       <h1>Hyprland Multi-GPU — Engineering Wiki</h1>
@@ -1888,6 +1888,15 @@
               <td class="num good"><strong>6/3 MB/s</strong></td>
               <td class="num">17.2%</td>
             </tr>
+            <tr>
+              <td class="mono"><strong>585f286 [native] (GPU reset + hotplug)</strong></td>
+              <td class="num good"><strong>72</strong></td>
+              <td class="num good"><strong>0</strong></td>
+              <td class="num good"><strong>0</strong></td>
+              <td class="num good"><strong>0.0 ms</strong></td>
+              <td class="num good"><strong>5/1 MB/s</strong></td>
+              <td class="num">17.3%</td>
+            </tr>
           </tbody>
         </table>
       </div>
@@ -1911,8 +1920,9 @@
           <ul>
             <li><strong>TV HDMI 1</strong> → Host Mini PC (<code>HDMI-A-2</code>, AMD iGPU).</li>
             <li><strong>TV HDMI 2</strong> → RTX 4090 (<code>HDMI-A-3</code>, eGPU 4K120).</li>
-            <li><strong>AI Mode (<code>modo-tcl ia</code>):</strong> disables <code>HDMI-A-3</code> and enables <code>HDMI-A-2</code>. Hyprland calls <code>releaseUnusedDevices()</code> and destroys all 4090 EGL/Vulkan contexts → <strong>0 MiB VRAM used</strong>, 100% free for CUDA/LLMs.</li>
+            <li><strong>AI Mode (<code>modo-tcl ia</code>):</strong> disables <code>HDMI-A-3</code> and enables <code>HDMI-A-2</code> via native Hyprland 0.57 Lua (<code>hyprctl eval 'hl.monitor(...)'</code>). Hyprland calls <code>releaseUnusedDevices()</code> and destroys all 4090 EGL/Vulkan contexts → <strong>0 MiB VRAM used</strong>, 100% free for CUDA/LLMs.</li>
             <li><strong>4K120 Mode (<code>modo-tcl 4090</code>):</strong> enables <code>HDMI-A-3</code> at <code>3840x2160@119.88Hz</code> and disables <code>HDMI-A-2</code>.</li>
+            <li><strong>Standby daemon (<code>tv_desligada.py</code>):</strong> automatically tracks whichever TCL connector is currently active (targeting the exact connector name instead of <code>desc:</code>), so SCDC standby detection keeps working on <code>HDMI-A-2</code> in AI Mode without ever re-enabling <code>HDMI-A-3</code>.</li>
           </ul>
         </div>
       </div>
@@ -2245,7 +2255,7 @@ rm -f /tmp/hypr-pergpu-disable</pre>
     <section id="upstream">
       <h2><span class="sec-num">11</span> High-Impact Improvements for Upstream Hyprland &amp; Aquamarine</h2>
       <p class="sec-intro">
-        Ordered by smallest diff-to-impact ratio, these five self-contained technical improvements would deliver the
+        Ordered by smallest diff-to-impact ratio, these six self-contained technical improvements would deliver the
         largest real-world gains to upstream <strong>Hyprland</strong> and <strong>Aquamarine</strong> users — including
         single-GPU high-refresh systems, laptops with hybrid GPUs, and external GPU setups.
       </p>
@@ -2336,10 +2346,33 @@ rm -f /tmp/hypr-pergpu-disable</pre>
         </p>
         <div class="pr-meta">Scope: src/output/OutputCommitCoordinator.cpp, src/protocols/types/Buffer.cpp</div>
       </div>
+
+      <div class="pr-card" style="border-left-color: var(--cyan);">
+        <h4>6. Isolated Secondary GPU Reset Recovery (EGL + Vulkan) &amp; Runtime GPU Hotplug <span class="badge b-cyan">Resilience · 585f286 + 22383c2</span></h4>
+        <p>
+          <strong>Root cause in upstream:</strong> A GPU reset on a secondary/external GPU triggers a fatal
+          <code>RASSERT(false)</code> in <code>glGetGraphicsResetStatus()</code>, aborting the entire compositor and killing
+          the healthy primary display. In parallel, Aquamarine's <code>listeners.gpuRemove</code> erased <code>this</code>
+          from <code>backend-&gt;implementations</code> before accessing <code>backend-&gt;events.pollFDsChanged</code>
+          (use-after-free), and <code>CDRMBackend::fromGpu()</code> skipped <code>resolveMatchingRenderNode()</code> on
+          hotplugged cards.
+        </p>
+        <p>
+          <strong>Fix:</strong> In Aquamarine (<code>22383c2</code>), hold a strong <code>keepAlive</code> on
+          <code>gpuRemove</code>, stop <code>commitThread</code> and disconnect connectors in order, resolve render nodes
+          in <code>fromGpu()</code>, and emit typed <code>gpuAdded</code>/<code>gpuRemoved</code> signals. In Hyprland
+          (<code>585f286</code>), isolate secondary-GPU EGL resets (<code>EGL_CONTEXT_LOST</code> /
+          <code>glGetGraphicsResetStatus</code>) via <code>CShader::abandon()</code>, <code>destroyDevice(id, true)</code>,
+          500 ms backoff + recovery timer (5 resets / 10 s cap), renderbuffer liveness checks, and
+          <code>VK_ERROR_DEVICE_LOST</code> teardown/recreation in <code>CGLVulkanCopy</code> + 500 ms hung-fence
+          cancellation in <code>CGLForeignTexture</code> — keeping the primary GPU session alive.
+        </p>
+        <div class="pr-meta">Scope: aquamarine (Backend.hpp, Backend.cpp, DRM.cpp), Hyprland (Compositor.cpp, LinuxDMABUF.cpp, OpenGL.cpp, GLDeviceContext.cpp, GLVulkanCopy.cpp, GLForeignTexture.cpp, Renderer.cpp)</div>
+      </div>
     </section>
 
     <footer class="wiki-footer">
-      <span>Hyprland Multi-GPU Engineering Wiki · Tag <code>bom-20261206-1</code> · BSD-3-Clause</span>
+      <span>Hyprland Multi-GPU Engineering Wiki · <code>585f286</code> / <code>22383c2</code> · BSD-3-Clause</span>
       <span><a href="https://github.com/CyberCastleLab/hyprland-multigpu" target="_blank" rel="noopener">GitHub Repository ↗</a></span>
     </footer>
   </main>
