@@ -1,5 +1,7 @@
 # Hyprland Multi-GPU — Native Per-GPU Composition for 4K@120Hz eGPU + iGPU
 
+> **Live Interactive Engineering Wiki:** https://cybercastlelab.github.io/hyprland-multigpu/wiki/
+
 Patches, architecture documentation, measurement probes, and session tooling for running **Hyprland 0.57.2** and **Aquamarine 0.16.0** with **true per-GPU native composition** on hybrid iGPU + eGPU Linux setups (tested on **AMD Radeon 680M** + **NVIDIA RTX 4090 over Thunderbolt 3**).
 
 - **Zero 4K copies over Thunderbolt** for native windowed and fullscreen workloads.
