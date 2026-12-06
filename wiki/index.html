@@ -931,6 +931,189 @@
     .calc-controls, .calc-out, .bench-bars { grid-template-columns: 1fr; }
   }
 
+  /* Platform vs Modules Interactive Blueprint */
+  .blueprint-wrap {
+    background: var(--bg-1);
+    border: 1px solid var(--border-hi);
+    border-radius: 16px;
+    padding: 22px;
+    margin: 18px 0 24px;
+    box-shadow: var(--shadow);
+  }
+  .bp-zone-label {
+    font-size: 10.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: var(--text-muted);
+    margin-bottom: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .bp-modules-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .bp-mod {
+    text-align: left;
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--border-hi);
+    border-radius: 10px;
+    padding: 12px 13px;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .bp-mod:hover { background: var(--bg-3); transform: translateY(-2px); border-color: var(--border-hi); }
+  .bp-mod.active {
+    background: var(--bg-3);
+    box-shadow: 0 0 0 1.5px var(--cyan), var(--shadow);
+  }
+  .bp-mod-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--cyan);
+  }
+  .bp-mod-title { font-size: 13px; font-weight: 700; color: var(--heading); line-height: 1.3; }
+  .bp-mod-sub { font-size: 11.5px; color: var(--text-dim); line-height: 1.35; }
+
+  .bp-connector {
+    text-align: center;
+    font-size: 11px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--text-muted);
+    margin: 4px 0 12px;
+    position: relative;
+  }
+  .bp-connector::before, .bp-connector::after {
+    content: "";
+    display: inline-block;
+    width: 24%;
+    height: 1px;
+    background: var(--border);
+    vertical-align: middle;
+    margin: 0 10px;
+  }
+
+  .bp-platform {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .bp-tier {
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--border-hi);
+    border-radius: 10px;
+    padding: 11px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    transition: all 0.18s ease;
+    opacity: 0.58;
+  }
+  .bp-tier.lit {
+    opacity: 1;
+    border-color: rgba(34, 197, 94, 0.5);
+    background: var(--green-bg);
+    box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.25);
+  }
+  .bp-tier-left { display: flex; flex-direction: column; gap: 2px; }
+  .bp-tier-name { font-size: 13px; font-weight: 700; color: var(--heading); }
+  .bp-tier-desc { font-size: 11.8px; color: var(--text-dim); }
+  .bp-tier-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+  .bp-pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--bg-1);
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+  }
+  .bp-tier.lit .bp-pill { border-color: rgba(34,197,94,0.35); color: var(--heading); }
+
+  .bp-inspector {
+    margin-top: 16px;
+    background: var(--bg-2);
+    border: 1px solid var(--border-hi);
+    border-radius: 12px;
+    padding: 18px 20px;
+  }
+  .bp-ins-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin-top: 12px;
+  }
+  .bp-ins-box {
+    background: var(--bg-1);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 11px 13px;
+    font-size: 12.6px;
+    color: var(--text-dim);
+  }
+  .bp-ins-box strong { display: block; color: var(--heading); margin-bottom: 4px; font-size: 12px; }
+
+  /* Step-by-step Scenario Tracer */
+  .tracer-card {
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 20px 22px;
+    margin-top: 18px;
+  }
+  .tracer-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 14px;
+  }
+  .trace-step {
+    display: grid;
+    grid-template-columns: 32px 1fr auto;
+    gap: 12px;
+    align-items: start;
+    background: var(--bg-1);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .trace-num {
+    width: 28px; height: 28px;
+    border-radius: 50%;
+    background: var(--cyan-bg);
+    border: 1px solid rgba(56,189,248,0.4);
+    color: var(--cyan);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    font-weight: 800;
+    display: grid;
+    place-items: center;
+  }
+  .trace-title { font-size: 13.5px; font-weight: 700; color: var(--heading); }
+  .trace-desc { font-size: 12.6px; color: var(--text-dim); margin-top: 2px; }
+
+  @media (max-width: 1024px) {
+    .bp-modules-grid, .bp-ins-grid { grid-template-columns: 1fr; }
+    .trace-step { grid-template-columns: 28px 1fr; }
+    .trace-step .badge { grid-column: 2; justify-self: start; }
+  }
+
   footer.wiki-footer {
     margin-top: 60px;
     padding-top: 22px;
@@ -993,7 +1176,7 @@
   <nav id="sideNav">
     <div class="nav-group">Foundations</div>
     <a href="#why-breaks"><span class="nav-num">01</span> Why Multi-GPU Wayland Breaks</a>
-    <a href="#hierarchy"><span class="nav-num">02</span> 6-Layer System Hierarchy</a>
+    <a href="#hierarchy"><span class="nav-num">02</span> Platform &amp; Modules Architecture</a>
     <a href="#paths"><span class="nav-num">03</span> The 3 Frame Paths</a>
     <a href="#pacing"><span class="nav-num">04</span> The 8.33 ms Cycle (120 Hz)</a>
 
@@ -1210,13 +1393,122 @@
       </div>
     </section>
 
-    <!-- 02. FUNDAMENTAL HIERARCHY -->
+    <!-- 02. PLATFORM FOUNDATION & MODULES -->
     <section id="hierarchy">
-      <h2><span class="sec-num">02</span> Fundamental System Hierarchy (6 Layers)</h2>
+      <h2><span class="sec-num">02</span> Platform Foundation &amp; Modules Built On Top</h2>
       <p class="sec-intro">
-        Every capability in this stack rests directly on the layers beneath it. <strong>Click any layer</strong>
-        on the left to inspect its exact source files, responsibilities, what it depends on (<span style="color:var(--green)">green</span>),
-        and what builds on top of it (<span style="color:var(--violet)">violet</span>).
+        Think of this system in two clear halves: a <strong>3-tier Fundamental Platform</strong> at the bottom that gives
+        each GPU its own native display/render pipeline, and <strong>6 Independent Feature Modules</strong> plugged on top
+        of it. <strong>Click any module below</strong> to highlight which platform tiers it relies on, what problem it solves,
+        and how it behaves if disabled.
+      </p>
+
+      <div class="blueprint-wrap">
+        <div class="bp-zone-label">
+          <span>▲ Plug-in Feature Modules (Built on top of the Platform)</span>
+          <span style="color:var(--cyan);">Click a module to inspect</span>
+        </div>
+
+        <div class="bp-modules-grid" id="bpModules">
+          <button class="bp-mod active" data-mod="scanout" style="border-top-color: var(--green);">
+            <span class="bp-mod-code">Module A · Fullscreen</span>
+            <span class="bp-mod-title">Secondary Direct Scanout &amp; HW Cursor</span>
+            <span class="bp-mod-sub">0 composition passes on eGPU fullscreen (119.88 FPS)</span>
+          </button>
+          <button class="bp-mod" data-mod="pacing" style="border-top-color: var(--cyan);">
+            <span class="bp-mod-code">Module B · Timing</span>
+            <span class="bp-mod-title">120 Hz Pacing &amp; Late-Latch v2</span>
+            <span class="bp-mod-sub">CommitTiming early-release + vblank grid (85→119.5 FPS)</span>
+          </button>
+          <button class="bp-mod" data-mod="crossgpu" style="border-top-color: var(--violet);">
+            <span class="bp-mod-code">Module C · Cross-GPU</span>
+            <span class="bp-mod-title">Cross-GPU Transport &amp; Backpressure</span>
+            <span class="bp-mod-sub">Direct LINEAR + ForeignTexture + Vulkan DMA copy</span>
+          </button>
+          <button class="bp-mod" data-mod="shm" style="border-top-color: var(--amber);">
+            <span class="bp-mod-code">Module D · CPU Surfaces</span>
+            <span class="bp-mod-title">SHM Zero-Stall Optimizer</span>
+            <span class="bp-mod-sub">Skips redundant iGPU upload (584 stalls → 0)</span>
+          </button>
+          <button class="bp-mod" data-mod="aimode" style="border-top-color: var(--pink);">
+            <span class="bp-mod-code">Module E · VRAM Lifecycle</span>
+            <span class="bp-mod-title">AI Mode &amp; Zero-VRAM Teardown</span>
+            <span class="bp-mod-sub">releaseUnusedDevices() + modo-tcl (0 MiB VRAM)</span>
+          </button>
+          <button class="bp-mod" data-mod="ops" style="border-top-color: var(--red);">
+            <span class="bp-mod-code">Module F · Resilience</span>
+            <span class="bp-mod-title">Rolling-Release Isolation &amp; Rollback</span>
+            <span class="bp-mod-sub">87 frozen .so libs + automatic crash fallback</span>
+          </button>
+        </div>
+
+        <div class="bp-connector">▼ PLUGS INTO THE FUNDAMENTAL PLATFORM ▼</div>
+
+        <div class="bp-zone-label">
+          <span>■ Fundamental Platform Bedrock (3 Core Tiers — Always Required)</span>
+          <span style="color:var(--green);">Green = used by selected module</span>
+        </div>
+
+        <div class="bp-platform" id="bpPlatform">
+          <div class="bp-tier" data-tier="2" style="border-left-color: var(--violet);">
+            <div class="bp-tier-left">
+              <span class="bp-tier-name">Platform Tier 2 — Hyprland Multi-GPU Renderer &amp; State Core</span>
+              <span class="bp-tier-desc">Per-GPU EGL contexts, multi-device dmabuf v6 tranches, and per-GPU surface texture maps</span>
+            </div>
+            <div class="bp-tier-pills">
+              <span class="bp-pill">CGLDeviceContext</span>
+              <span class="bp-pill">LinuxDMABUF v6</span>
+              <span class="bp-pill">SurfaceState</span>
+            </div>
+          </div>
+
+          <div class="bp-tier" data-tier="1" style="border-left-color: var(--amber);">
+            <div class="bp-tier-left">
+              <span class="bp-tier-name">Platform Tier 1 — Aquamarine 0.16.0 Multi-GPU DRM/KMS Backend</span>
+              <span class="bp-tier-desc">Owns per-GPU native swapchains, secondary KMS planes, atomic commits, and flip events</span>
+            </div>
+            <div class="bp-tier-pills">
+              <span class="bp-pill">setNativeComposition</span>
+              <span class="bp-pill">CDRMOutput</span>
+              <span class="bp-pill">Atomic KMS</span>
+            </div>
+          </div>
+
+          <div class="bp-tier" data-tier="0" style="border-left-color: var(--red);">
+            <div class="bp-tier-left">
+              <span class="bp-tier-name">Platform Tier 0 — Physical Hardware, Kernel Drivers &amp; DMA-BUF</span>
+              <span class="bp-tier-desc">Radeon 680M (card1) + RTX 4090 TB3 Gen2 (card0), amdgpu + nvidia-drm, DMA-BUF &amp; sync_file</span>
+            </div>
+            <div class="bp-tier-pills">
+              <span class="bp-pill">amdgpu</span>
+              <span class="bp-pill">nvidia-drm</span>
+              <span class="bp-pill">DMA-BUF + sync_file</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="bp-inspector" id="bpInspector"></div>
+      </div>
+
+      <!-- Interactive Step-by-Step Scenario Tracer -->
+      <div class="tracer-card">
+        <div class="calc-head" style="margin-bottom:10px;">
+          <h4>Trace a Real-World Action Across Platform &amp; Modules</h4>
+          <span class="badge b-violet">Step-by-step walkthrough</span>
+        </div>
+        <div class="tabs" id="tracerTabs" style="margin-bottom:0;">
+          <button class="tab-btn active" data-trace="game">4K@120Hz Fullscreen Game</button>
+          <button class="tab-btn" data-trace="windowed">Windowed 120 Hz NVIDIA App</button>
+          <button class="tab-btn" data-trace="drag">Drag AMD Browser → 4090 TV</button>
+          <button class="tab-btn" data-trace="ai">Switch to AI Mode (0 MiB)</button>
+        </div>
+        <div class="tracer-steps" id="tracerSteps"></div>
+      </div>
+
+      <h3>Deep Dive: Complete 6-Layer Dependency Stack</h3>
+      <p class="sec-intro" style="margin-top:4px;">
+        Want the full file-by-file dependency map from physical hardware up to user-space wrappers? <strong>Click any layer</strong>
+        below to see what it depends on (<span style="color:var(--green)">green</span>) and what sits above it (<span style="color:var(--violet)">violet</span>).
       </p>
 
       <div class="legend-row">
@@ -2058,7 +2350,7 @@ rm -f /tmp/hypr-pergpu-disable</pre>
       <div class="toc-title">On This Page</div>
       <div class="toc-links" id="tocLinks">
         <a href="#why-breaks">Why Multi-GPU Breaks</a>
-        <a href="#hierarchy">6-Layer Hierarchy</a>
+        <a href="#hierarchy">Platform &amp; Modules</a>
         <a href="#paths">3 Frame Paths</a>
         <a href="#pacing">8.33 ms Vblank Cycle</a>
         <a href="#benchmarks">Hardware Benchmarks</a>
@@ -2381,6 +2673,140 @@ function updateBandwidthCalc() {
   document.getElementById(id).addEventListener('change', updateBandwidthCalc);
 });
 updateBandwidthCalc();
+
+// Interactive Platform vs Modules Blueprint
+const BP_MODULES = {
+  scanout: {
+    name: "Module A — Secondary Direct Scanout & HW Cursor",
+    badge: "Fullscreen 0-Copy · 119.88 FPS",
+    tiers: [0, 1],
+    problem: "Upstream Aquamarine blocks Direct Scanout and hardware cursors on secondary GPUs, forcing even fullscreen 4K games through primary-GPU composition + TB3 blit (~9 FPS).",
+    hook: "Plugs directly into Platform Tier 1 (Aquamarine CDRMOutput::directScanoutFB) and Tier 0 (NVIDIA KMS primary/cursor planes), bypassing compositor rendering completely.",
+    fallback: "If a fullscreen overlay, scaling mismatch, or incompatible modifier occurs, Aquamarine seamlessly falls back to Tier 2's native per-GPU EGL composition (119.5 FPS) without dropping frames.",
+    files: "aquamarine: src/backend/drm/DRM.cpp, include/aquamarine/backend/DRM.hpp, src/backend/drm/impl/Atomic.cpp"
+  },
+  pacing: {
+    name: "Module B — 120 Hz Frame Pacing & Late-Latch v2",
+    badge: "85→119.5 FPS · 15.8→8.1 ms",
+    tiers: [1, 2],
+    problem: "Even with native per-GPU rendering, CommitTiming locks NVIDIA commits until -0.5 ms before vblank (~85 FPS cap), and early-cycle composition adds a full extra vblank (~15.8 ms).",
+    hook: "Hooks into Platform Tier 1 DRM flip timestamps (snapped onto a hardware vblank phase grid) and Tier 2 surface commits (CommitTiming early-release + MonitorFrameScheduler).",
+    fallback: "Live toggle: echo 'late_latch' > /tmp/hypr-pergpu-disable. Also auto-bypasses on Direct Scanout, VRR, tearing, cross-GPU frames, or 30 s circuit breaker trigger.",
+    files: "Hyprland: src/protocols/CommitTiming.cpp, src/output/Monitor.cpp, src/output/MonitorFrameScheduler.cpp"
+  },
+  crossgpu: {
+    name: "Module C — Cross-GPU Transport & Backpressure",
+    badge: "AMD ↔ 4090 · 0 Main-Thread Stalls",
+    tiers: [0, 2],
+    problem: "Dragging an iGPU app onto the eGPU TV (or vice versa) fails with tiled modifiers or freezes both displays via synchronous glFinish/copyTextureTo stalls.",
+    hook: "Sits on Platform Tier 2 (LinuxDMABUF v6 tranches + SurfaceState::deviceTextures) and Tier 0 (DMA-BUF + sync_file fences), using Direct LINEAR import (AMD→4090) and async GLVulkanCopy (4090→AMD).",
+    fallback: "Live toggles: direct_linear, async_zc, vulkan_copy, backpressure, feedback2a in /tmp/hypr-pergpu-disable. Hard 50 ms backpressure timeout prevents stuck clients.",
+    files: "Hyprland: src/render/gl/GLForeignTexture.cpp, GLVulkanCopy.cpp, GLTexture.cpp, src/protocols/LinuxDMABUF.cpp"
+  },
+  shm: {
+    name: "Module D — SHM Zero-Stall Optimizer",
+    badge: "584 Stalls → 0 · CPU 75.8% → 15.4%",
+    tiers: [2],
+    problem: "CPU-rendered surfaces (Waybar, swaybg, popups) on the eGPU monitor used to upload to the AMD primary GPU first, then stall the main thread with synchronous cross-GPU copies.",
+    hook: "Operates inside Platform Tier 2 (SurfaceState::updateSynchronousTexture), honoring keepPrimaryCurrent and 1-second deviceLastSeen tracking to upload straight into the active GPU's texture.",
+    fallback: "Keeps m_current.texture non-null and maintains a 3-second off-monitor hysteresis window so moving a bar or popup between monitors never shows blank frames.",
+    files: "Hyprland: src/protocols/types/SurfaceState.cpp, src/render/gl/GLTexture.cpp"
+  },
+  aimode: {
+    name: "Module E — AI Mode & Zero-VRAM Lifecycle",
+    badge: "0 MiB eGPU VRAM on Demand",
+    tiers: [0, 1, 2],
+    problem: "Even when your TV isn't displaying the eGPU, stock compositors keep EGL/Vulkan contexts alive on the 4090, pinning 300–500+ MiB of VRAM needed for local LLMs / CUDA.",
+    hook: "Coordinates all 3 Platform Tiers: modo-tcl disables HDMI-A-3 (Tier 1) → Hyprland calls releaseUnusedDevices() to destroy 4090 EGL/Vulkan contexts safely via WP<CGLDeviceContext> (Tier 2) → nvidia-drm releases VRAM (Tier 0).",
+    fallback: "Running 'modo-tcl 4090' re-enables HDMI-A-3 and recreates the 4090 EGL context on the fly — zero session restart required.",
+    files: "Hyprland: src/render/OpenGL.cpp, GLDeviceContext.cpp, GLFramebuffer.cpp, GLRenderbuffer.cpp, ~/.local/bin/modo-tcl"
+  },
+  ops: {
+    name: "Module F — Rolling-Release Isolation & Crash Rollback",
+    badge: "pacman -Syu Safe · 87 Frozen .so",
+    tiers: [1, 2],
+    problem: "On Arch Linux, a routine pacman -Syu bumps SONAMEs (libicu, libjxl, abseil, hyprutils) and breaks custom-compiled compositors on the next reboot.",
+    hook: "Wraps the compiled Platform Tier 1 + Tier 2 binaries inside an isolated prefix/ directory, bundling 87 volatile .so libraries and verifying ldd at GDM session launch.",
+    fallback: "Automatic 3-stage crash rollback in sessao-multigpu.sh: Hyprland-atual → Hyprland-anterior → stock /usr/bin/Hyprland (resets after 30 s healthy uptime).",
+    files: "teste/promover-build.sh, teste/sessao-multigpu.sh, /usr/share/wayland-sessions/hyprland-multigpu.desktop"
+  }
+};
+
+function selectModule(key) {
+  document.querySelectorAll('#bpModules .bp-mod').forEach(b => {
+    b.classList.toggle('active', b.dataset.mod === key);
+  });
+  const m = BP_MODULES[key];
+  document.querySelectorAll('#bpPlatform .bp-tier').forEach(t => {
+    t.classList.toggle('lit', m.tiers.includes(Number(t.dataset.tier)));
+  });
+  document.getElementById('bpInspector').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <strong style="font-size:15px;color:var(--heading);">${m.name}</strong>
+      <span class="badge b-green">${m.badge}</span>
+    </div>
+    <div class="bp-ins-grid">
+      <div class="bp-ins-box"><strong>1. Problem it solves</strong>${m.problem}</div>
+      <div class="bp-ins-box"><strong>2. How it plugs into the Platform</strong>${m.hook}</div>
+      <div class="bp-ins-box"><strong>3. Toggle / Graceful fallback</strong>${m.fallback}</div>
+      <div class="bp-ins-box"><strong>4. Source files</strong><span class="mono">${m.files}</span></div>
+    </div>
+  `;
+}
+
+document.querySelectorAll('#bpModules .bp-mod').forEach(btn => {
+  btn.addEventListener('click', () => selectModule(btn.dataset.mod));
+});
+selectModule('scanout');
+
+// Step-by-Step Real-World Scenario Tracer
+const TRACES = {
+  game: [
+    { title: "App launches on the RTX 4090", desc: "run-on-focused-gpu detects focus on HDMI-A-3 and injects 10_nvidia.json + nvidia_icd.json so the game allocates buffers natively in 4090 VRAM.", tag: "Layer 6 · Ops", cls: "b-amber" },
+    { title: "Local NVIDIA buffer negotiation", desc: "Platform Tier 2 (LinuxDMABUF v6) advertises local BLOCK_LINEAR_2D modifiers for HDMI-A-3. Zero Thunderbolt transfers happen.", tag: "Platform Tier 2", cls: "b-violet" },
+    { title: "Direct Scanout bypasses composition", desc: "Module A (Aquamarine CDRMOutput::directScanoutFB) attaches the game's DMA-BUF directly to the 4090 KMS plane. Module B (late_latch) auto-bypasses.", tag: "Module A + Tier 1", cls: "b-green" },
+    { title: "Photons on screen at 119.88 Hz", desc: "Hardware cursor renders via dumbAllocator on the 4090 cursor plane. Result: 0 composition passes, ~3 MB/s TB3 traffic, 119.88 FPS.", tag: "Platform Tier 0", cls: "b-cyan" }
+  ],
+  windowed: [
+    { title: "NVIDIA client renders after vblank", desc: "egl-wayland2 renders a frame in 1–3 ms inside 4090 VRAM and attaches a wp_commit_timing target for the upcoming vblank.", tag: "Platform Tier 0", cls: "b-red" },
+    { title: "CommitTiming early-release unlocks it", desc: "Module B sees the timestamp is due for the next vblank (+1 ms tolerance) and applies the commit immediately instead of locking until -0.5 ms.", tag: "Module B · Timing", cls: "b-cyan" },
+    { title: "Late-latch v2 composes at -2.8 ms", desc: "MonitorFrameScheduler waits until 2.8 ms before the phase-locked vblank grid, then runs a 1.1 ms native EGL pass on the 4090's CGLDeviceContext.", tag: "Module B + Tier 2", cls: "b-green" },
+    { title: "Atomic KMS flip hits Vblank N+1", desc: "Aquamarine submits the 4090 native swapchain to HDMI-A-3. Result: 119.5 FPS windowed, 8.14 ms latency (1 vblank), 0 stalls.", tag: "Platform Tier 1", cls: "b-amber" }
+  ],
+  drag: [
+    { title: "Border hysteresis avoids thrashing", desc: "As the AMD browser crosses onto HDMI-A-3, Module C waits 500 ms (+3 s cooldown) before switching dmabuf tranches so brief edge touches don't stutter.", tag: "Module C · Cross-GPU", cls: "b-violet" },
+    { title: "Direct LINEAR negotiation (AMD → 4090)", desc: "LinuxDMABUF omits AMD DCC tiled modifiers for this surface on the 4090 monitor, so Mesa allocates a LINEAR DMA-BUF.", tag: "Platform Tier 2", cls: "b-cyan" },
+    { title: "Zero-stall import on the 4090", desc: "CGLTexture imports the LINEAR buffer via GL_TEXTURE_EXTERNAL_OES directly into the 4090 EGL context (or uses CGLForeignTexture + sync_file off-frame harvest if tiled).", tag: "Module C + Tier 0", cls: "b-green" },
+    { title: "Window-scoped damage & smooth frame", desc: "Only the dragged window's bounding box is damaged on HDMI-A-3; both 120 Hz and 60 Hz monitors stay stall-free.", tag: "Platform Tier 1", cls: "b-amber" }
+  ],
+  ai: [
+    { title: "User runs 'modo-tcl ia'", desc: "The dual-HDMI script disables HDMI-A-3 (4090) and enables HDMI-A-2 (AMD iGPU) on the same TCL TV.", tag: "Module E · AI Mode", cls: "b-amber" },
+    { title: "Hyprland detects 0 active outputs on 4090", desc: "Platform Tier 2 invokes releaseUnusedDevices(), safely tearing down all 4090 EGL/Vulkan contexts with WP<CGLDeviceContext> guards on FBOs/RBOs.", tag: "Module E + Tier 2", cls: "b-violet" },
+    { title: "4090 VRAM drops to 0 MiB", desc: "nvidia-drm releases all compositor allocations. nvidia-smi reports 0 MiB used — 100% of the 24 GB VRAM is free for CUDA / LLMs.", tag: "Platform Tier 0", cls: "b-green" },
+    { title: "Desktop stays fluid on AMD iGPU", desc: "Both TVs run natively on the Radeon 680M. Running 'modo-tcl 4090' later restores 4K@120Hz with zero session restart.", tag: "Platform Tier 1", cls: "b-cyan" }
+  ]
+};
+
+function selectTrace(key) {
+  document.querySelectorAll('#tracerTabs .tab-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.trace === key);
+  });
+  document.getElementById('tracerSteps').innerHTML = TRACES[key].map((s, i) => `
+    <div class="trace-step">
+      <div class="trace-num">${i + 1}</div>
+      <div>
+        <div class="trace-title">${s.title}</div>
+        <div class="trace-desc">${s.desc}</div>
+      </div>
+      <span class="badge ${s.cls}">${s.tag}</span>
+    </div>
+  `).join('');
+}
+
+document.querySelectorAll('#tracerTabs .tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => selectTrace(btn.dataset.trace));
+});
+selectTrace('game');
 </script>
 </body>
 </html>
