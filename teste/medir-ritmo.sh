@@ -5,7 +5,7 @@
 #   - "1 vblank %" deve ficar perto de 100 em todas as linhas;
 #   - "envio->tela" deve ficar perto de 1 período (8,3 ms na TCL), não de 2.
 set -euo pipefail
-BASE="/home/redspectrum/www3/hyprland-multigpu"
+BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 S="$BASE/experimentos/sonda_pres"
 [[ -x "$S" ]] || "$BASE/experimentos/compilar-sondas.sh" >/dev/null
 

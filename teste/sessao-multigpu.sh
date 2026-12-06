@@ -4,10 +4,10 @@
 # para prefix/bin/Hyprland-anterior e, em seguida, para /usr/bin/Hyprland.
 #
 # Para ativar no GDM (requer sudo):
-#   sudo sed -i 's|^Exec=.*|Exec=/home/redspectrum/www3/hyprland-multigpu/teste/sessao-multigpu.sh|' /usr/share/wayland-sessions/hyprland-multigpu.desktop
+#   sudo sed -i "s|^Exec=.*|Exec=$(pwd)/teste/sessao-multigpu.sh|" /usr/share/wayland-sessions/hyprland-multigpu.desktop
 set -u
 
-BASE="/home/redspectrum/www3/hyprland-multigpu"
+BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN_DIR="${BASE}/prefix/bin"
 CUR="${BIN_DIR}/Hyprland-atual"
 PREV="${BIN_DIR}/Hyprland-anterior"

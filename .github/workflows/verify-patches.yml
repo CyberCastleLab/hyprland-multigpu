@@ -1,0 +1,38 @@
+name: Verify Patches & Scripts
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout hyprland-multigpu
+        uses: actions/checkout@v4
+
+      - name: Verify Aquamarine v0.16.0 patch applies cleanly
+        run: |
+          git clone --depth 1 --branch v0.16.0 https://github.com/hyprwm/aquamarine.git /tmp/aquamarine
+          git -C /tmp/aquamarine apply --check "$GITHUB_WORKSPACE/patches/aquamarine-0.16.0-multigpu-scanout-direto.patch"
+          echo "Aquamarine v0.16.0 patch verified cleanly."
+
+      - name: Verify Hyprland v0.57.2 patch applies cleanly
+        run: |
+          git clone --depth 1 --branch v0.57.2 https://github.com/hyprwm/Hyprland.git /tmp/Hyprland
+          git -C /tmp/Hyprland apply --check "$GITHUB_WORKSPACE/patches/hyprland-0.57.2-multigpu-v6.patch"
+          echo "Hyprland v0.57.2 patch verified cleanly."
+
+      - name: Validate shell script syntax & portability
+        run: |
+          for f in teste/*.sh experimentos/*.sh; do
+            echo "Checking $f"
+            bash -n "$f"
+          done
+          if grep -rn "/home/redspectrum" teste/*.sh experimentos/*.sh; then
+            echo "ERROR: Found hardcoded user path in shell scripts!"
+            exit 1
+          fi
+          echo "All shell scripts passed syntax and portability checks."

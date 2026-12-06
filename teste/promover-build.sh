@@ -4,7 +4,7 @@
 # Uso: ./teste/promover-build.sh [--skip-test]
 set -euo pipefail
 
-BASE="/home/redspectrum/www3/hyprland-multigpu"
+BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="${BASE}/Hyprland-0.57.2"
 SRC="${REPO}/build/Hyprland"
 BIN_DIR="${BASE}/prefix/bin"

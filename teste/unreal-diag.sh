@@ -12,7 +12,7 @@
 #   hypr.log      a cada 1 s: posição do cursor, janela ativa e janelas do UnrealEditor segundo o Hyprland
 set -euo pipefail
 
-BASE="/home/redspectrum/www3/hyprland-multigpu"
+BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJ="${1:-$HOME/Documents/Unreal Projects/MyProject/MyProject.uproject}"
 OUT="$BASE/teste/logs/unreal-diag-$(date +%H%M%S)"
 mkdir -p "$OUT"

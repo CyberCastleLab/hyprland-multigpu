@@ -6,10 +6,10 @@
 #   cross  : AMD->TCL, NV->Samsung (1280x720 flutuantes — sem saturar TB3 em 4K cheio)
 #   shm    : llvmpipe/wl_shm na TCL e na Samsung (1280x720 flutuantes — exercita SurfaceState:updateSHM)
 # Uso: regressao-real.sh [DUR=14] [CENARIO=nativo|cross|shm] [RUNS=3]
-# Grava 1 linha (mediana) por execução em /home/redspectrum/www3/hyprland-multigpu/medicoes.txt
+# Grava 1 linha (mediana) por execução em <repo>/medicoes.txt
 set -euo pipefail
 
-BASE="/home/redspectrum/www3/hyprland-multigpu"
+BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${BASE}/medicoes.txt"
 DUR="${1:-14}"
 CENARIO="${2:-nativo}"
