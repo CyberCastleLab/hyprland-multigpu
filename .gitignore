@@ -1,0 +1,26 @@
+# Nested upstream clones / worktrees & local build prefix
+/Hyprland/
+/Hyprland-0.57.2/
+/aquamarine/
+/aquamarine-0.16.0/
+/egl-wayland2/
+/hyprland-protocols/
+/prefix/
+
+# Local build logs & test logs
+/build*.log
+/teste/logs/
+
+# Internal prompt scratchpads & obsolete intermediate patches
+/PROMPTS_*.md
+/AGENTS.md
+/patches/LinuxDMABUF.cpp.antes-da-sonda
+/patches/hyprland-0.57.2-sonda-aviso.patch
+/patches/aquamarine-0.16.0-scanout-direto.patch
+
+# Compiled ELF probe binaries (keep only .c/.cpp/.h/.sh sources)
+/experimentos/sonda_dmabuf
+/experimentos/sonda_lat
+/experimentos/sonda_pres
+/experimentos/sonda_scissor
+/experimentos/sonda_vk_dmabuf
