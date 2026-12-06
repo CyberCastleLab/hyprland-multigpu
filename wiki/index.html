@@ -1,22 +1,27 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Hyprland Multi-GPU — Architecture &amp; Operations Wiki</title>
+<title>Hyprland Multi-GPU — Engineering Wiki</title>
 <style>
   :root {
-    --bg: #000000;
-    --bg-1: #07090e;
-    --bg-2: #0d1119;
-    --bg-3: #131a26;
-    --border: #1d2636;
-    --border-hi: #2f405c;
+    --bg: #05070b;
+    --bg-1: #0a0e16;
+    --bg-2: #0f1521;
+    --bg-3: #161f30;
+    --bg-elev: rgba(15, 21, 33, 0.82);
+    --border: #1e293b;
+    --border-hi: #334155;
     --text: #f1f5f9;
     --text-dim: #94a3b8;
     --text-muted: #64748b;
+    --heading: #ffffff;
+    --code-bg: #0b101b;
+    --code-inline-bg: #151e2e;
+    --code-text: #cbd5e1;
     --cyan: #38bdf8;
-    --cyan-bg: rgba(56, 189, 248, 0.10);
+    --cyan-bg: rgba(56, 189, 248, 0.11);
     --green: #22c55e;
     --green-bg: rgba(34, 197, 94, 0.11);
     --amber: #f59e0b;
@@ -27,42 +32,119 @@
     --violet-bg: rgba(168, 85, 247, 0.12);
     --pink: #ec4899;
     --pink-bg: rgba(236, 72, 153, 0.11);
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
     --radius: 12px;
-    --sidebar-w: 272px;
+    --sidebar-w: 276px;
+    --toc-w: 216px;
+    --content-max: 880px;
+  }
+
+  [data-theme="light"] {
+    --bg: #f8fafc;
+    --bg-1: #ffffff;
+    --bg-2: #ffffff;
+    --bg-3: #f1f5f9;
+    --bg-elev: rgba(255, 255, 255, 0.9);
+    --border: #e2e8f0;
+    --border-hi: #cbd5e1;
+    --text: #1e293b;
+    --text-dim: #475569;
+    --text-muted: #64748b;
+    --heading: #0f172a;
+    --code-bg: #0f172a;
+    --code-inline-bg: #e2e8f0;
+    --code-text: #e2e8f0;
+    --cyan: #0284c7;
+    --cyan-bg: rgba(2, 132, 199, 0.10);
+    --green: #16a34a;
+    --green-bg: rgba(22, 163, 74, 0.10);
+    --amber: #d97706;
+    --amber-bg: rgba(217, 119, 6, 0.10);
+    --red: #dc2626;
+    --red-bg: rgba(220, 38, 38, 0.10);
+    --violet: #7c3aed;
+    --violet-bg: rgba(124, 58, 237, 0.10);
+    --pink: #db2777;
+    --pink-bg: rgba(219, 39, 119, 0.10);
+    --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
   }
 
   * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; background: #000; }
+  html { scroll-behavior: smooth; background: var(--bg); }
   body {
     margin: 0;
     background: var(--bg);
     color: var(--text);
     font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    line-height: 1.65;
-    display: flex;
+    line-height: 1.68;
     min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
   }
 
-  aside {
+  /* Reading progress bar */
+  .progress-bar {
+    position: fixed;
+    top: 0; left: 0;
+    height: 3px;
+    width: 0%;
+    background: linear-gradient(90deg, var(--cyan), var(--green), var(--violet));
+    z-index: 100;
+    transition: width 0.08s linear;
+  }
+
+  /* Mobile top bar */
+  .mobile-bar {
+    display: none;
+    position: fixed;
+    top: 0; left: 0; right: 0;
+    height: 54px;
+    background: var(--bg-1);
+    border-bottom: 1px solid var(--border);
+    padding: 0 16px;
+    align-items: center;
+    justify-content: space-between;
+    z-index: 40;
+  }
+  .menu-btn {
+    background: var(--bg-3);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  /* Left Sidebar */
+  aside.sidebar {
     position: fixed;
     top: 0; left: 0; bottom: 0;
     width: var(--sidebar-w);
     background: var(--bg-1);
     border-right: 1px solid var(--border);
-    padding: 22px 16px;
+    padding: 20px 15px 24px;
     overflow-y: auto;
-    z-index: 20;
+    z-index: 35;
+    display: flex;
+    flex-direction: column;
   }
   .brand {
-    padding: 0 8px 18px;
+    padding: 0 6px 14px;
     border-bottom: 1px solid var(--border);
-    margin-bottom: 16px;
+    margin-bottom: 12px;
+  }
+  .brand-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
   .brand-title {
-    font-size: 16px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    color: #fff;
+    font-size: 15.5px;
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    color: var(--heading);
     display: flex;
     align-items: center;
     gap: 8px;
@@ -71,148 +153,331 @@
     width: 9px; height: 9px; border-radius: 50%;
     background: var(--green);
     box-shadow: 0 0 10px var(--green);
+    flex-shrink: 0;
   }
+  .theme-btn {
+    background: var(--bg-3);
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+    width: 30px; height: 30px;
+    border-radius: 8px;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    font-size: 14px;
+    transition: all 0.15s;
+  }
+  .theme-btn:hover { color: var(--heading); border-color: var(--cyan); }
   .brand-sub {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--text-muted);
-    margin-top: 4px;
+    margin-top: 5px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    line-height: 1.45;
   }
+
+  /* Sidebar Live Search */
+  .search-box {
+    position: relative;
+    margin-bottom: 10px;
+  }
+  .search-box input {
+    width: 100%;
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 9px;
+    padding: 8px 36px 8px 11px;
+    font-size: 12.5px;
+    outline: none;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .search-box input:focus {
+    border-color: var(--cyan);
+    box-shadow: 0 0 0 3px var(--cyan-bg);
+  }
+  .search-kbd {
+    position: absolute;
+    right: 8px; top: 50%;
+    transform: translateY(-50%);
+    font-size: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--text-muted);
+    background: var(--bg-3);
+    border: 1px solid var(--border);
+    padding: 1px 5px;
+    border-radius: 4px;
+    pointer-events: none;
+  }
+  .search-results {
+    display: none;
+    background: var(--bg-2);
+    border: 1px solid var(--border-hi);
+    border-radius: 10px;
+    margin-bottom: 12px;
+    max-height: 240px;
+    overflow-y: auto;
+    box-shadow: var(--shadow);
+  }
+  .search-results.open { display: block; }
+  .search-item {
+    display: block;
+    padding: 8px 11px;
+    text-decoration: none;
+    border-bottom: 1px solid var(--border);
+    transition: background 0.12s;
+  }
+  .search-item:last-child { border-bottom: none; }
+  .search-item:hover { background: var(--bg-3); }
+  .search-item-title { font-size: 12.5px; font-weight: 700; color: var(--heading); }
+  .search-item-snippet { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
+
   .nav-group {
     font-size: 10px;
     font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.11em;
     color: var(--text-muted);
-    padding: 12px 10px 6px;
+    padding: 12px 10px 5px;
   }
-  aside a {
+  aside.sidebar nav a {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 7px 10px;
+    padding: 6.5px 10px;
     border-radius: 8px;
     color: var(--text-dim);
     text-decoration: none;
-    font-size: 13px;
+    font-size: 12.8px;
+    transition: all 0.14s;
+    border-left: 2px solid transparent;
+  }
+  aside.sidebar nav a:hover {
+    background: var(--bg-3);
+    color: var(--heading);
+  }
+  aside.sidebar nav a.active {
+    background: var(--cyan-bg);
+    color: var(--cyan);
+    border-left-color: var(--cyan);
+    font-weight: 600;
+  }
+  .nav-num {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px;
+    opacity: 0.72;
+    min-width: 18px;
+  }
+  .sidebar-footer {
+    margin-top: auto;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .gh-link {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    text-decoration: none;
+    font-weight: 600;
+    font-size: 12px;
     transition: all 0.15s;
   }
-  aside a:hover, aside a.active {
-    background: var(--bg-3);
-    color: #fff;
-  }
-  aside a.active {
-    border-left: 2px solid var(--cyan);
-    padding-left: 8px;
+  .gh-link:hover { border-color: var(--cyan); color: var(--cyan); }
+
+  /* Centered Main Shell + Right TOC */
+  .page-shell {
+    margin-left: var(--sidebar-w);
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 40px;
+    padding: 36px 40px 100px;
   }
 
   main {
-    margin-left: var(--sidebar-w);
-    flex: 1;
-    max-width: 1120px;
-    padding: 36px 44px 96px;
+    width: 100%;
+    max-width: var(--content-max);
+    min-width: 0;
   }
 
+  /* Right Sticky Mini-TOC */
+  aside.toc {
+    width: var(--toc-w);
+    flex-shrink: 0;
+    position: sticky;
+    top: 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .toc-card {
+    background: var(--bg-1);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+  }
+  .toc-title {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--text-muted);
+    margin-bottom: 10px;
+  }
+  .toc-links {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    border-left: 1px solid var(--border);
+    padding-left: 10px;
+  }
+  .toc-links a {
+    font-size: 12px;
+    color: var(--text-dim);
+    text-decoration: none;
+    padding: 3px 0;
+    transition: color 0.14s;
+    line-height: 1.35;
+  }
+  .toc-links a:hover, .toc-links a.active {
+    color: var(--cyan);
+    font-weight: 600;
+  }
+  .toc-stat {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    padding: 5px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .toc-stat:last-child { border-bottom: none; }
+  .toc-stat span:first-child { color: var(--text-muted); }
+  .toc-stat span:last-child { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; color: var(--heading); }
+  .top-btn {
+    width: 100%;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-2);
+    color: var(--text-dim);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .top-btn:hover { color: var(--heading); border-color: var(--cyan); }
+
+  /* Hero */
   .hero {
-    background: radial-gradient(circle at 85% 15%, rgba(56,189,248,0.14), transparent 45%),
-                radial-gradient(circle at 15% 85%, rgba(34,197,94,0.10), transparent 45%),
+    background: radial-gradient(circle at 88% 12%, rgba(56,189,248,0.16), transparent 46%),
+                radial-gradient(circle at 12% 90%, rgba(34,197,94,0.11), transparent 46%),
                 var(--bg-2);
     border: 1px solid var(--border-hi);
-    border-radius: 16px;
-    padding: 32px 34px;
-    margin-bottom: 36px;
+    border-radius: 18px;
+    padding: 34px 36px;
+    margin-bottom: 42px;
+    box-shadow: var(--shadow);
   }
   .hero-badges {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-    margin-bottom: 14px;
+    margin-bottom: 16px;
   }
   .badge {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 11.5px;
-    font-weight: 600;
-    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3.5px 10px;
     border-radius: 999px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     border: 1px solid transparent;
+    white-space: nowrap;
   }
-  .b-green { background: var(--green-bg); color: var(--green); border-color: rgba(34,197,94,0.28); }
-  .b-cyan { background: var(--cyan-bg); color: var(--cyan); border-color: rgba(56,189,248,0.28); }
-  .b-violet { background: var(--violet-bg); color: var(--violet); border-color: rgba(168,85,247,0.28); }
-  .b-amber { background: var(--amber-bg); color: var(--amber); border-color: rgba(245,158,11,0.28); }
-  .b-red { background: var(--red-bg); color: var(--red); border-color: rgba(239,68,68,0.28); }
+  .b-green { background: var(--green-bg); color: var(--green); border-color: rgba(34,197,94,0.3); }
+  .b-cyan { background: var(--cyan-bg); color: var(--cyan); border-color: rgba(56,189,248,0.3); }
+  .b-violet { background: var(--violet-bg); color: var(--violet); border-color: rgba(168,85,247,0.3); }
+  .b-amber { background: var(--amber-bg); color: var(--amber); border-color: rgba(245,158,11,0.3); }
+  .b-red { background: var(--red-bg); color: var(--red); border-color: rgba(239,68,68,0.3); }
 
   h1 {
-    margin: 0 0 10px;
-    font-size: 32px;
-    font-weight: 800;
-    letter-spacing: -0.03em;
-    color: #fff;
+    margin: 0 0 12px;
+    font-size: 33px;
+    font-weight: 850;
+    letter-spacing: -0.035em;
+    color: var(--heading);
+    line-height: 1.18;
   }
   .hero p {
     margin: 0;
     color: var(--text-dim);
     font-size: 15px;
-    max-width: 780px;
+    max-width: 740px;
   }
 
   .kpi-grid {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 14px;
+    gap: 12px;
     margin-top: 24px;
   }
   .kpi {
-    background: rgba(0,0,0,0.55);
+    background: var(--bg-1);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 16px;
+    padding: 15px 16px;
+    transition: transform 0.15s, border-color 0.15s;
   }
+  .kpi:hover { transform: translateY(-2px); border-color: var(--border-hi); }
   .kpi-val {
-    font-size: 26px;
+    font-size: 24px;
     font-weight: 800;
-    letter-spacing: -0.02em;
-    color: #fff;
+    letter-spacing: -0.025em;
+    color: var(--heading);
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   .kpi-val.green { color: var(--green); }
   .kpi-val.cyan { color: var(--cyan); }
   .kpi-val.violet { color: var(--violet); }
-  .kpi-lbl {
-    font-size: 12px;
-    color: var(--text-dim);
-    margin-top: 4px;
-  }
-  .kpi-sub {
-    font-size: 11px;
-    color: var(--text-muted);
-    margin-top: 2px;
-  }
+  .kpi-lbl { font-size: 12px; color: var(--text); font-weight: 600; margin-top: 4px; }
+  .kpi-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
 
+  /* Sections */
   section {
-    margin-bottom: 48px;
-    scroll-margin-top: 24px;
+    margin-bottom: 54px;
+    scroll-margin-top: 28px;
   }
   h2 {
-    font-size: 21px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    color: #fff;
-    margin: 0 0 8px;
-    padding-bottom: 10px;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    color: var(--heading);
+    margin: 0 0 10px;
+    padding-bottom: 11px;
     border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
     gap: 10px;
   }
   .sec-num {
-    font-size: 12px;
+    font-size: 11.5px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     color: var(--cyan);
     background: var(--cyan-bg);
+    border: 1px solid rgba(56,189,248,0.25);
     padding: 2px 8px;
     border-radius: 6px;
   }
@@ -224,11 +489,12 @@
   h3 {
     font-size: 15.5px;
     font-weight: 700;
-    color: #e2e8f0;
-    margin: 22px 0 10px;
+    color: var(--heading);
+    margin: 24px 0 10px;
   }
 
   .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
   .card {
     background: var(--bg-2);
     border: 1px solid var(--border);
@@ -238,18 +504,34 @@
   .card h4 {
     margin: 0 0 8px;
     font-size: 14.5px;
-    color: #fff;
+    color: var(--heading);
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    flex-wrap: wrap;
   }
-  .card p, .card li {
-    font-size: 13.5px;
-    color: var(--text-dim);
-  }
-  .card ul { margin: 8px 0 0; padding-left: 18px; }
+  .card p, .card li { font-size: 13.5px; color: var(--text-dim); }
+  .card ul, .card ol { margin: 8px 0 0; padding-left: 18px; }
   .card li { margin-bottom: 6px; }
+
+  /* Math Formula Highlight */
+  .formula-bar {
+    background: var(--bg-1);
+    border: 1px solid var(--border-hi);
+    border-left: 4px solid var(--red);
+    border-radius: 10px;
+    padding: 14px 18px;
+    margin: 14px 0 18px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px;
+    color: var(--heading);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
 
   /* Interactive 6-Layer Hierarchy */
   .hierarchy-wrap {
@@ -258,207 +540,231 @@
     gap: 18px;
     align-items: start;
   }
-  .stack-col {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
+  .stack-col { display: flex; flex-direction: column; gap: 9px; }
   .layer-btn {
     text-align: left;
     background: var(--bg-2);
     border: 1px solid var(--border);
     border-left: 4px solid var(--border-hi);
     border-radius: 10px;
-    padding: 13px 16px;
+    padding: 12px 15px;
     cursor: pointer;
     transition: all 0.16s ease;
     color: var(--text);
     width: 100%;
   }
-  .layer-btn:hover {
-    background: var(--bg-3);
-    border-color: var(--border-hi);
-    transform: translateX(3px);
-  }
-  .layer-btn.selected {
-    background: var(--bg-3);
-    box-shadow: 0 0 0 1px var(--cyan), 0 8px 24px rgba(0,0,0,0.5);
-  }
-  .layer-btn.dep-below {
-    border-color: rgba(34,197,94,0.45);
-    background: rgba(34,197,94,0.06);
-  }
-  .layer-btn.dep-above {
-    border-color: rgba(168,85,247,0.45);
-    background: rgba(168,85,247,0.06);
-  }
-  .layer-top {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-  }
+  .layer-btn:hover { background: var(--bg-3); border-color: var(--border-hi); transform: translateX(3px); }
+  .layer-btn.selected { background: var(--bg-3); box-shadow: 0 0 0 1.5px var(--cyan), var(--shadow); }
+  .layer-btn.dep-below { border-color: rgba(34,197,94,0.45); background: var(--green-bg); }
+  .layer-btn.dep-above { border-color: rgba(168,85,247,0.45); background: var(--violet-bg); }
+  .layer-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .layer-tag {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
     padding: 2px 7px;
     border-radius: 5px;
+    white-space: nowrap;
   }
-  .layer-name {
-    font-size: 14px;
-    font-weight: 700;
-    color: #fff;
-  }
-  .layer-brief {
-    font-size: 12.5px;
-    color: var(--text-dim);
-    margin-top: 4px;
-  }
+  .layer-name { font-size: 13.5px; font-weight: 700; color: var(--heading); }
+  .layer-brief { font-size: 12px; color: var(--text-dim); margin-top: 4px; }
   .layer-detail {
     background: var(--bg-2);
     border: 1px solid var(--border-hi);
     border-radius: 12px;
-    padding: 22px;
+    padding: 20px;
     position: sticky;
-    top: 20px;
+    top: 24px;
+    box-shadow: var(--shadow);
   }
   .detail-box {
     background: var(--bg-1);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 12px 14px;
-    margin-top: 12px;
-    font-size: 13px;
+    padding: 11px 13px;
+    margin-top: 11px;
+    font-size: 12.8px;
   }
-  .detail-box strong { color: #fff; }
-  .legend-row {
-    display: flex;
-    gap: 14px;
-    flex-wrap: wrap;
-    font-size: 12px;
-    color: var(--text-dim);
-    margin-bottom: 12px;
-  }
-  .legend-dot {
-    display: inline-block;
-    width: 10px; height: 10px; border-radius: 3px;
-    margin-right: 5px;
-    vertical-align: middle;
-  }
+  .detail-box strong { color: var(--heading); }
+  .legend-row { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--text-dim); margin-bottom: 12px; }
+  .legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: middle; }
 
-  .tabs {
-    display: flex;
-    gap: 8px;
-    margin-bottom: 14px;
-    flex-wrap: wrap;
-  }
+  /* Tabs */
+  .tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
   .tab-btn {
     background: var(--bg-2);
     border: 1px solid var(--border);
     color: var(--text-dim);
     padding: 8px 14px;
-    border-radius: 8px;
+    border-radius: 9px;
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
     transition: all 0.15s;
   }
-  .tab-btn:hover { color: #fff; border-color: var(--border-hi); }
-  .tab-btn.active {
-    background: var(--cyan-bg);
-    color: var(--cyan);
-    border-color: rgba(56,189,248,0.45);
-  }
+  .tab-btn:hover { color: var(--heading); border-color: var(--border-hi); }
+  .tab-btn.active { background: var(--cyan-bg); color: var(--cyan); border-color: rgba(56,189,248,0.45); }
   .tab-panel { display: none; }
   .tab-panel.active { display: block; }
 
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-    background: var(--bg-2);
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
     border: 1px solid var(--border);
-    border-radius: 10px;
-    overflow: hidden;
-    margin: 12px 0;
+    border-radius: 11px;
+    background: var(--bg-2);
+    margin: 12px 0 18px;
   }
-  th, td {
-    padding: 10px 13px;
-    text-align: left;
-    border-bottom: 1px solid var(--border);
-  }
+  table { width: 100%; border-collapse: collapse; font-size: 12.8px; }
+  th, td { padding: 10px 13px; text-align: left; border-bottom: 1px solid var(--border); }
   th {
     background: var(--bg-3);
-    color: #e2e8f0;
-    font-size: 11.5px;
+    color: var(--heading);
+    font-size: 11px;
     text-transform: uppercase;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.055em;
+    font-weight: 700;
   }
   tr:last-child td { border-bottom: none; }
-  td.num, th.num { text-align: right; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  tbody tr:hover { background: rgba(56, 189, 248, 0.04); }
+  td.num, th.num { text-align: right; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
   .good { color: var(--green); font-weight: 700; }
   .warn { color: var(--amber); font-weight: 600; }
   .bad { color: var(--red); font-weight: 600; }
-  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 
+  /* Code Blocks */
   code {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12.5px;
-    background: var(--bg-3);
-    color: #e2e8f0;
+    font-size: 12px;
+    background: var(--code-inline-bg);
+    color: var(--heading);
     padding: 2px 6px;
     border-radius: 5px;
     border: 1px solid var(--border);
   }
   .code-wrap {
     position: relative;
-    margin: 10px 0 16px;
+    margin: 10px 0 18px;
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    overflow: hidden;
+    background: var(--code-bg);
+  }
+  .code-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 12px;
+    background: rgba(255,255,255,0.03);
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #94a3b8;
   }
   pre {
     margin: 0;
-    background: var(--bg-1);
-    border: 1px solid var(--border);
-    border-radius: 10px;
     padding: 14px 16px;
     overflow-x: auto;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12.5px;
-    line-height: 1.55;
-    color: #cbd5e1;
+    font-size: 12.3px;
+    line-height: 1.58;
+    color: var(--code-text);
   }
   .copy-btn {
-    position: absolute;
-    top: 8px; right: 8px;
-    background: var(--bg-3);
-    border: 1px solid var(--border-hi);
-    color: var(--text-dim);
+    background: rgba(255,255,255,0.06);
+    border: 1px solid #334155;
+    color: #cbd5e1;
     font-size: 11px;
-    padding: 4px 9px;
+    font-weight: 600;
+    padding: 3px 9px;
     border-radius: 6px;
     cursor: pointer;
+    transition: all 0.14s;
   }
   .copy-btn:hover { color: #fff; border-color: var(--cyan); }
 
+  /* Callouts */
   .callout {
-    border-radius: 10px;
-    padding: 14px 16px;
-    margin: 14px 0;
+    border-radius: 11px;
+    padding: 15px 18px;
+    margin: 14px 0 18px;
     font-size: 13.5px;
     border: 1px solid;
   }
-  .c-green { background: var(--green-bg); border-color: rgba(34,197,94,0.3); color: #dcfce7; }
-  .c-cyan { background: var(--cyan-bg); border-color: rgba(56,189,248,0.3); color: #e0f2fe; }
+  .c-green { background: var(--green-bg); border-color: rgba(34,197,94,0.32); }
+  .c-cyan { background: var(--cyan-bg); border-color: rgba(56,189,248,0.32); }
+  .c-amber { background: var(--amber-bg); border-color: rgba(245,158,11,0.32); }
 
   .svg-card {
-    background: var(--bg-1);
+    background: #070b12;
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: 13px;
     padding: 18px;
-    margin: 14px 0;
+    margin: 14px 0 20px;
     overflow-x: auto;
   }
 
+  /* Filter Input for Tables */
+  .filter-bar {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+  .filter-bar input {
+    flex: 1;
+    max-width: 340px;
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 12.8px;
+    outline: none;
+  }
+  .filter-bar input:focus { border-color: var(--cyan); }
+
+  /* Troubleshooting Accordions */
+  details.faq {
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    margin-bottom: 10px;
+    overflow: hidden;
+    transition: border-color 0.15s;
+  }
+  details.faq[open] { border-color: var(--border-hi); }
+  details.faq summary {
+    padding: 14px 18px;
+    cursor: pointer;
+    font-weight: 700;
+    font-size: 14px;
+    color: var(--heading);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  details.faq summary::-webkit-details-marker { display: none; }
+  details.faq summary::after {
+    content: "+";
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 16px;
+    color: var(--cyan);
+    font-weight: 700;
+  }
+  details.faq[open] summary::after { content: "−"; }
+  .faq-body {
+    padding: 0 18px 16px;
+    font-size: 13.5px;
+    color: var(--text-dim);
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+  }
+
+  /* Upstream PR Cards */
   .pr-card {
     background: var(--bg-2);
     border: 1px solid var(--border);
@@ -470,575 +776,1069 @@
   .pr-card h4 {
     margin: 0 0 8px;
     font-size: 15px;
-    color: #fff;
+    color: var(--heading);
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
   }
-  .pr-card p {
-    margin: 6px 0;
-    font-size: 13.5px;
-    color: var(--text-dim);
-  }
+  .pr-card p { margin: 6px 0; font-size: 13.5px; color: var(--text-dim); }
   .pr-meta {
-    font-size: 12px;
+    font-size: 11.8px;
     color: var(--text-muted);
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    margin-top: 8px;
+    margin-top: 9px;
   }
 
-  @media (max-width: 980px) {
-    aside { display: none; }
-    main { margin-left: 0; padding: 24px 18px 64px; }
-    .kpi-grid, .grid-2, .hierarchy-wrap { grid-template-columns: 1fr; }
+  footer.wiki-footer {
+    margin-top: 60px;
+    padding-top: 22px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+  footer.wiki-footer a { color: var(--cyan); text-decoration: none; }
+  footer.wiki-footer a:hover { text-decoration: underline; }
+
+  @media (max-width: 1380px) {
+    aside.toc { display: none; }
+  }
+  @media (max-width: 1024px) {
+    .mobile-bar { display: flex; }
+    aside.sidebar {
+      transform: translateX(-100%);
+      transition: transform 0.2s ease;
+      top: 54px;
+      box-shadow: var(--shadow);
+    }
+    aside.sidebar.open { transform: translateX(0); }
+    .page-shell { margin-left: 0; padding: 74px 18px 72px; }
+    .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+    .grid-2, .grid-3, .hierarchy-wrap { grid-template-columns: 1fr; }
+    .hero { padding: 24px 22px; }
+    h1 { font-size: 26px; }
   }
 </style>
 </head>
 <body>
 
-<aside>
+<div class="progress-bar" id="progressBar"></div>
+
+<div class="mobile-bar">
+  <button class="menu-btn" onclick="toggleSidebar()">☰ Menu</button>
+  <strong style="font-size:14px;color:var(--heading);">Hyprland Multi-GPU Wiki</strong>
+  <button class="theme-btn" onclick="toggleTheme()" title="Toggle theme">◐</button>
+</div>
+
+<aside class="sidebar" id="sidebar">
   <div class="brand">
-    <div class="brand-title"><span class="brand-dot"></span> Hyprland Multi-GPU</div>
+    <div class="brand-row">
+      <div class="brand-title"><span class="brand-dot"></span> Hyprland Multi-GPU</div>
+      <button class="theme-btn" onclick="toggleTheme()" title="Toggle light/dark theme">◐</button>
+    </div>
     <div class="brand-sub">Hyprland 0.57.2 @ 76ad5a5<br>Aquamarine 0.16.0 @ c271bcc</div>
   </div>
 
-  <div class="nav-group">Architecture</div>
-  <a href="#hierarchy">1. Fundamental Hierarchy (6 Layers)</a>
-  <a href="#paths">2. The 3 Frame Paths</a>
-  <a href="#pacing">3. The 8.33 ms Cycle (True 120 Hz)</a>
+  <div class="search-box">
+    <input type="text" id="wikiSearch" placeholder="Search wiki..." autocomplete="off" />
+    <span class="search-kbd">/</span>
+  </div>
+  <div class="search-results" id="searchResults"></div>
 
-  <div class="nav-group">Measured Data</div>
-  <a href="#benchmarks">4. Real Hardware Benchmarks</a>
-  <a href="#hardware">5. Hardware, TB3 &amp; Dual-HDMI AI Mode</a>
+  <nav id="sideNav">
+    <div class="nav-group">Foundations</div>
+    <a href="#why-breaks"><span class="nav-num">01</span> Why Multi-GPU Wayland Breaks</a>
+    <a href="#hierarchy"><span class="nav-num">02</span> 6-Layer System Hierarchy</a>
+    <a href="#paths"><span class="nav-num">03</span> The 3 Frame Paths</a>
+    <a href="#pacing"><span class="nav-num">04</span> The 8.33 ms Cycle (120 Hz)</a>
 
-  <div class="nav-group">Operations &amp; Upstream</div>
-  <a href="#operations">6. Daily Operations &amp; Rolling Updates</a>
-  <a href="#upstream">7. High-Impact Upstream Improvements</a>
+    <div class="nav-group">Hardware &amp; Data</div>
+    <a href="#benchmarks"><span class="nav-num">05</span> Real Hardware Benchmarks</a>
+    <a href="#hardware"><span class="nav-num">06</span> Topology &amp; Dual-HDMI AI Mode</a>
+
+    <div class="nav-group">Build, Flags &amp; Ops</div>
+    <a href="#build"><span class="nav-num">07</span> Build &amp; Install from Scratch</a>
+    <a href="#operations"><span class="nav-num">08</span> Daily Ops &amp; Rolling Updates</a>
+    <a href="#flags"><span class="nav-num">09</span> Runtime Flags &amp; Probes</a>
+    <a href="#troubleshooting"><span class="nav-num">10</span> Troubleshooting &amp; Quirks</a>
+
+    <div class="nav-group">Upstream</div>
+    <a href="#upstream"><span class="nav-num">11</span> High-Impact Upstream Fixes</a>
+  </nav>
+
+  <div class="sidebar-footer">
+    <a class="gh-link" href="https://github.com/CyberCastleLab/hyprland-multigpu" target="_blank" rel="noopener">
+      ★ CyberCastleLab / hyprland-multigpu
+    </a>
+  </div>
 </aside>
 
-<main>
-  <div class="hero">
-    <div class="hero-badges">
-      <span class="badge b-green">TAG bom-20261206-1</span>
-      <span class="badge b-cyan">Hyprland 76ad5a5</span>
-      <span class="badge b-violet">Aquamarine c271bcc (6 files)</span>
-      <span class="badge b-amber">2026-12-06</span>
-    </div>
-    <h1>Hyprland Multi-GPU — Engineering Wiki</h1>
-    <p>
-      True per-GPU native composition in Hyprland for driving a <strong>4K@120Hz</strong> display on an
-      <strong>RTX 4090 eGPU</strong> (Thunderbolt 3) alongside a <strong>4K@60Hz</strong> display on an
-      <strong>AMD Radeon 680M iGPU</strong>, with rolling-release library isolation and <strong>0 MiB VRAM</strong>
-      on the eGPU in AI Mode.
-    </p>
+<div class="page-shell">
+  <main id="wikiContent">
+    <div class="hero">
+      <div class="hero-badges">
+        <span class="badge b-green">TAG bom-20261206-1</span>
+        <span class="badge b-cyan">Hyprland 76ad5a5</span>
+        <span class="badge b-violet">Aquamarine c271bcc (6 files)</span>
+        <span class="badge b-amber">BSD-3-Clause</span>
+      </div>
+      <h1>Hyprland Multi-GPU — Engineering Wiki</h1>
+      <p>
+        Complete technical reference for true <strong>per-GPU native composition</strong> on Linux Wayland: driving a
+        <strong>4K@120Hz</strong> display on an <strong>RTX 4090 eGPU (Thunderbolt 3)</strong> alongside a
+        <strong>4K@60Hz</strong> display on an <strong>AMD Radeon 680M iGPU</strong>, with 99% less TB3 traffic,
+        rolling-release isolation, and <strong>0 MiB VRAM</strong> on the eGPU in AI Mode.
+      </p>
 
-    <div class="kpi-grid">
-      <div class="kpi">
-        <div class="kpi-val green">119.5 FPS</div>
-        <div class="kpi-lbl">Windowed 4K120 composition</div>
-        <div class="kpi-sub">Before: 9 FPS → 85 FPS</div>
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-val green">119.5 FPS</div>
+          <div class="kpi-lbl">Windowed 4K120</div>
+          <div class="kpi-sub">Before: 9 FPS → 85 FPS</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val cyan">8.14 ms</div>
+          <div class="kpi-lbl">Commit-to-Screen</div>
+          <div class="kpi-sub">Before: 15.76 ms (2 vblanks)</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val green">3–6 MB/s</div>
+          <div class="kpi-lbl">TB3 Native Traffic</div>
+          <div class="kpi-sub">Before: 574 MB/s · 0 stalls</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val violet">0 MiB</div>
+          <div class="kpi-lbl">eGPU VRAM (AI Mode)</div>
+          <div class="kpi-sub">87 volatile .so isolated</div>
+        </div>
       </div>
-      <div class="kpi">
-        <div class="kpi-val cyan">8.14 ms</div>
-        <div class="kpi-lbl">Commit-to-screen latency</div>
-        <div class="kpi-sub">Before: 15.76 ms (2 vblanks)</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-val green">0 stalls</div>
-        <div class="kpi-lbl">Main-thread stalls ≥ 8 ms</div>
-        <div class="kpi-sub">Before: up to 584 stalls / 150 ms</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-val violet">0 MiB</div>
-        <div class="kpi-lbl">eGPU VRAM in AI Mode</div>
-        <div class="kpi-sub">87 volatile .so bundled in prefix/lib</div>
-      </div>
-    </div>
-  </div>
-
-  <!-- 1. FUNDAMENTAL HIERARCHY -->
-  <section id="hierarchy">
-    <h2><span class="sec-num">01</span> Fundamental System Hierarchy (6 Layers)</h2>
-    <p class="sec-intro">
-      Every capability in this architecture rests directly on the layers beneath it. <strong>Click any layer</strong>
-      on the left to inspect its exact source files, responsibilities, what it depends on (<span style="color:var(--green)">green</span>),
-      and what builds on top of it (<span style="color:var(--violet)">violet</span>).
-    </p>
-
-    <div class="legend-row">
-      <span><span class="legend-dot" style="background:var(--cyan)"></span>Selected layer</span>
-      <span><span class="legend-dot" style="background:var(--green)"></span>Foundation it depends on</span>
-      <span><span class="legend-dot" style="background:var(--violet)"></span>Layers built on top of it</span>
     </div>
 
-    <div class="hierarchy-wrap">
-      <div class="stack-col" id="layerStack">
-        <button class="layer-btn" data-layer="6" style="border-left-color: var(--pink);">
-          <div class="layer-top">
-            <span class="layer-name">Layer 6 — Session Ops, Wrappers &amp; Measurement Probes</span>
-            <span class="layer-tag b-amber">User-space</span>
-          </div>
-          <div class="layer-brief">sessao-multigpu.sh, promover-build.sh (87 libs), modo-tcl, run-on-focused-gpu, medir-ritmo.sh</div>
-        </button>
+    <!-- 01. WHY MULTI-GPU WAYLAND BREAKS -->
+    <section id="why-breaks">
+      <h2><span class="sec-num">01</span> Why Multi-GPU Wayland Breaks (Physics, Modifiers &amp; TB3 Math)</h2>
+      <p class="sec-intro">
+        Before diving into patches, it helps to understand the three physical and architectural walls that crush
+        performance on stock multi-GPU Wayland compositors — especially when one GPU sits behind Thunderbolt 3/4.
+      </p>
 
-        <button class="layer-btn" data-layer="5" style="border-left-color: var(--cyan);">
-          <div class="layer-top">
-            <span class="layer-name">Layer 5 — Frame Scheduler, Vblank Grid &amp; Atomic Commit</span>
-            <span class="layer-tag b-cyan">Hyprland Output</span>
-          </div>
-          <div class="layer-brief">Monitor (vblank phase lock), MonitorFrameScheduler (late-latch v2 + circuit breaker), OutputCommitCoordinator</div>
-        </button>
-
-        <button class="layer-btn" data-layer="4" style="border-left-color: var(--violet);">
-          <div class="layer-top">
-            <span class="layer-name">Layer 4 — Wayland Protocols &amp; Surface State</span>
-            <span class="layer-tag b-violet">Wayland Core</span>
-          </div>
-          <div class="layer-brief">LinuxDMABUF v6 + hysteresis, CommitTiming (early-release), SurfaceState (SHM + 1 tex/surface+GPU), backpressure</div>
-        </button>
-
-        <button class="layer-btn" data-layer="3" style="border-left-color: var(--green);">
-          <div class="layer-top">
-            <span class="layer-name">Layer 3 — Per-GPU EGL/Vulkan Renderer &amp; Cross-GPU Copy</span>
-            <span class="layer-tag b-green">Hyprland GL/Vk</span>
-          </div>
-          <div class="layer-brief">CGLDeviceContext (0 MiB AI Mode), CGLTexture (EXTERNAL_OES LINEAR), CGLForeignTexture (retarget + push), GLVulkanCopy</div>
-        </button>
-
-        <button class="layer-btn" data-layer="2" style="border-left-color: var(--amber);">
-          <div class="layer-top">
-            <span class="layer-name">Layer 2 — Aquamarine (Multi-GPU DRM/KMS Backend)</span>
-            <span class="layer-tag b-amber">6 files</span>
-          </div>
-          <div class="layer-brief">Native per-GPU swapchain, directScanoutFB, dumbAllocator HW cursor, multi-backend CDRMBufferAttachment</div>
-        </button>
-
-        <button class="layer-btn" data-layer="1" style="border-left-color: var(--red);">
-          <div class="layer-top">
-            <span class="layer-name">Layer 1 — Hardware, Kernel Drivers &amp; DRM/DMA-BUF</span>
-            <span class="layer-tag b-red">Physical Base</span>
-          </div>
-          <div class="layer-brief">Radeon 680M (card1) + RTX 4090 TB3 Gen2 (card0), amdgpu + nvidia-drm (8-bit, fbdev=0), DMA-BUF &amp; sync_file</div>
-        </button>
+      <div class="formula-bar">
+        <span>3840 × 2160 × 4 bytes (RGBA8) × 120 Hz = <strong style="color:var(--red);">3.98 GB/s</strong> uncompressed</span>
+        <span style="color:var(--text-dim);">vs. TB3 Gen2 usable ceiling ≈ <strong style="color:var(--amber);">1.4–1.6 GB/s</strong> (2.6× oversubscribed)</span>
       </div>
 
-      <div class="layer-detail" id="layerDetail"></div>
-    </div>
-  </section>
+      <div class="svg-card">
+        <svg viewBox="0 0 880 235" width="100%" xmlns="http://www.w3.org/2000/svg" style="display:block">
+          <!-- Stock Path -->
+          <text x="16" y="24" fill="#ef4444" font-size="12" font-weight="bold" font-family="sans-serif">STOCK COMPOSITOR (Primary-GPU Blit Architecture — 9 FPS @ 4K120)</text>
+          <rect x="16" y="38" width="155" height="52" rx="8" fill="rgba(168,85,247,0.16)" stroke="#a855f7"/>
+          <text x="93" y="60" fill="#f1f5f9" font-size="11.5" font-weight="bold" text-anchor="middle" font-family="sans-serif">Client on RTX 4090</text>
+          <text x="93" y="77" fill="#c084fc" font-size="10" text-anchor="middle" font-family="monospace">BLOCK_LINEAR_2D</text>
 
-  <!-- 2. THE 3 FRAME PATHS -->
-  <section id="paths">
-    <h2><span class="sec-num">02</span> The 3 Frame Paths (Client to Display)</h2>
-    <p class="sec-intro">
-      Depending on which GPU rendered the client buffer and which GPU drives the target display,
-      the compositor automatically selects one of three execution paths:
-    </p>
+          <line x1="171" y1="64" x2="262" y2="64" stroke="#ef4444" stroke-width="2" stroke-dasharray="4 3"/>
+          <text x="216" y="55" fill="#fca5a5" font-size="9.5" text-anchor="middle" font-family="monospace">TB3 Copy #1</text>
 
-    <div class="tabs">
-      <button class="tab-btn active" data-tab="path-native">1. Native (Same GPU — Zero TB3 Copy)</button>
-      <button class="tab-btn" data-tab="path-cross">2. Cross-GPU (AMD ↔ 4090 over TB3)</button>
-      <button class="tab-btn" data-tab="path-shm">3. SHM (CPU / Software Rendering)</button>
-    </div>
+          <rect x="264" y="38" width="190" height="52" rx="8" fill="rgba(239,68,68,0.14)" stroke="#ef4444"/>
+          <text x="359" y="60" fill="#f1f5f9" font-size="11.5" font-weight="bold" text-anchor="middle" font-family="sans-serif">Compose on AMD iGPU</text>
+          <text x="359" y="77" fill="#fca5a5" font-size="10" text-anchor="middle" font-family="monospace">Single main_device EGL</text>
 
-    <div class="tab-panel active" id="path-native">
+          <line x1="454" y1="64" x2="555" y2="64" stroke="#ef4444" stroke-width="2" stroke-dasharray="4 3"/>
+          <text x="504" y="55" fill="#fca5a5" font-size="9.5" text-anchor="middle" font-family="monospace">TB3 Blit #2 (3.98 GB/s!)</text>
+
+          <rect x="557" y="38" width="145" height="52" rx="8" fill="rgba(245,158,11,0.14)" stroke="#f59e0b"/>
+          <text x="629" y="60" fill="#f1f5f9" font-size="11.5" font-weight="bold" text-anchor="middle" font-family="sans-serif">4090 KMS Plane</text>
+          <text x="629" y="77" fill="#fde68a" font-size="10" text-anchor="middle" font-family="monospace">No Direct Scanout</text>
+
+          <line x1="702" y1="64" x2="735" y2="64" stroke="#94a3b8" stroke-width="1.5"/>
+          <rect x="737" y="38" width="128" height="52" rx="8" fill="#131a26" stroke="#334155"/>
+          <text x="801" y="60" fill="#f1f5f9" font-size="11.5" font-weight="bold" text-anchor="middle" font-family="sans-serif">4K@120Hz TV</text>
+          <text x="801" y="77" fill="#ef4444" font-size="10.5" font-weight="bold" text-anchor="middle" font-family="monospace">~9 FPS / Stalls</text>
+
+          <!-- Divider -->
+          <line x1="16" y1="114" x2="865" y2="114" stroke="#1e293b"/>
+
+          <!-- Patched Path -->
+          <text x="16" y="138" fill="#22c55e" font-size="12" font-weight="bold" font-family="sans-serif">PATCHED PER-GPU NATIVE ARCHITECTURE (0 Bytes 4K Copy Over TB3 — 119.5–119.88 FPS)</text>
+          <rect x="16" y="152" width="175" height="56" rx="8" fill="rgba(34,197,94,0.14)" stroke="#22c55e"/>
+          <text x="103" y="175" fill="#f1f5f9" font-size="11.5" font-weight="bold" text-anchor="middle" font-family="sans-serif">Client on RTX 4090</text>
+          <text x="103" y="193" fill="#86efac" font-size="10" text-anchor="middle" font-family="monospace">Stays in 4090 VRAM</text>
+
+          <line x1="191" y1="180" x2="262" y2="180" stroke="#22c55e" stroke-width="2.2"/>
+          <text x="226" y="171" fill="#86efac" font-size="9.5" text-anchor="middle" font-family="monospace">Zero-Copy</text>
+
+          <rect x="264" y="152" width="235" height="56" rx="8" fill="rgba(56,189,248,0.14)" stroke="#38bdf8"/>
+          <text x="381" y="175" fill="#f1f5f9" font-size="11.5" font-weight="bold" text-anchor="middle" font-family="sans-serif">4090 Native EGL / Direct Scanout</text>
+          <text x="381" y="193" fill="#7dd3fc" font-size="10" text-anchor="middle" font-family="monospace">1.1 ms compose · Late-Latch v2</text>
+
+          <line x1="499" y1="180" x2="555" y2="180" stroke="#22c55e" stroke-width="2.2"/>
+          <text x="527" y="171" fill="#86efac" font-size="9.5" text-anchor="middle" font-family="monospace">Local</text>
+
+          <rect x="557" y="152" width="145" height="56" rx="8" fill="rgba(34,197,94,0.14)" stroke="#22c55e"/>
+          <text x="629" y="175" fill="#f1f5f9" font-size="11.5" font-weight="bold" text-anchor="middle" font-family="sans-serif">4090 KMS Plane</text>
+          <text x="629" y="193" fill="#86efac" font-size="10" text-anchor="middle" font-family="monospace">directScanoutFB</text>
+
+          <line x1="702" y1="180" x2="735" y2="180" stroke="#22c55e" stroke-width="2.2"/>
+          <rect x="737" y="152" width="128" height="56" rx="8" fill="#131a26" stroke="#22c55e"/>
+          <text x="801" y="175" fill="#f1f5f9" font-size="11.5" font-weight="bold" text-anchor="middle" font-family="sans-serif">4K@120Hz TV</text>
+          <text x="801" y="193" fill="#22c55e" font-size="10.5" font-weight="bold" text-anchor="middle" font-family="monospace">119.5–119.88 FPS</text>
+
+          <text x="440" y="227" fill="#64748b" font-size="10.5" text-anchor="middle" font-family="sans-serif">Meanwhile, the AMD iGPU independently drives the 4K@60Hz display in unified APU memory (0 bytes on TB3)</text>
+        </svg>
+      </div>
+
+      <div class="grid-3">
+        <div class="card">
+          <h4>1. Tiling / Modifier Incompatibility</h4>
+          <p>
+            AMD GPUs tile textures with <code>AMD_FMT_MOD_*</code> (DCC), while NVIDIA uses
+            <code>DRM_FORMAT_MOD_NVIDIA_16BX2_BLOCK_*</code>. Neither GPU can sample the other's tiled VRAM directly —
+            cross-GPU surfaces must either negotiate <code>DRM_FORMAT_MOD_LINEAR</code> or detile asynchronously into a
+            staging buffer.
+          </p>
+        </div>
+        <div class="card">
+          <h4>2. Explicit Sync &amp; Stalls</h4>
+          <p>
+            Naive cross-GPU copies call <code>glFinish()</code> or synchronous <code>copyTextureTo()</code> on the
+            compositor main thread, freezing both monitors for 15–150 ms. Our pipeline uses DMA-BUF
+            <code>sync_file</code> fences and off-frame <code>harvestZeroCopy()</code> so the main thread never blocks.
+          </p>
+        </div>
+        <div class="card">
+          <h4>3. Vblank Pacing Mismatch</h4>
+          <p>
+            Even with zero-copy rendering, 120 Hz has only an <strong>8.33 ms</strong> window. Upstream
+            <code>CommitTiming</code> locks NVIDIA commits until <code>-0.5 ms</code> before vblank, guaranteeing missed
+            deadlines (~85 FPS). Fixing pacing unlocked the full 119.5 FPS.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02. FUNDAMENTAL HIERARCHY -->
+    <section id="hierarchy">
+      <h2><span class="sec-num">02</span> Fundamental System Hierarchy (6 Layers)</h2>
+      <p class="sec-intro">
+        Every capability in this stack rests directly on the layers beneath it. <strong>Click any layer</strong>
+        on the left to inspect its exact source files, responsibilities, what it depends on (<span style="color:var(--green)">green</span>),
+        and what builds on top of it (<span style="color:var(--violet)">violet</span>).
+      </p>
+
+      <div class="legend-row">
+        <span><span class="legend-dot" style="background:var(--cyan)"></span>Selected layer</span>
+        <span><span class="legend-dot" style="background:var(--green)"></span>Foundation it depends on</span>
+        <span><span class="legend-dot" style="background:var(--violet)"></span>Layers built on top of it</span>
+      </div>
+
+      <div class="hierarchy-wrap">
+        <div class="stack-col" id="layerStack">
+          <button class="layer-btn" data-layer="6" style="border-left-color: var(--pink);">
+            <div class="layer-top">
+              <span class="layer-name">Layer 6 — Session Ops, Wrappers &amp; Probes</span>
+              <span class="layer-tag b-amber">User-space</span>
+            </div>
+            <div class="layer-brief">sessao-multigpu.sh, promover-build.sh (87 libs), modo-tcl, run-on-focused-gpu, medir-ritmo.sh</div>
+          </button>
+
+          <button class="layer-btn" data-layer="5" style="border-left-color: var(--cyan);">
+            <div class="layer-top">
+              <span class="layer-name">Layer 5 — Frame Scheduler, Vblank Grid &amp; Atomic Commit</span>
+              <span class="layer-tag b-cyan">Hyprland Output</span>
+            </div>
+            <div class="layer-brief">Monitor (vblank phase lock), MonitorFrameScheduler (late-latch v2 + circuit breaker), OutputCommitCoordinator</div>
+          </button>
+
+          <button class="layer-btn" data-layer="4" style="border-left-color: var(--violet);">
+            <div class="layer-top">
+              <span class="layer-name">Layer 4 — Wayland Protocols &amp; Surface State</span>
+              <span class="layer-tag b-violet">Wayland Core</span>
+            </div>
+            <div class="layer-brief">LinuxDMABUF v6 + hysteresis, CommitTiming (early-release), SurfaceState (SHM + 1 tex/surface+GPU), backpressure</div>
+          </button>
+
+          <button class="layer-btn" data-layer="3" style="border-left-color: var(--green);">
+            <div class="layer-top">
+              <span class="layer-name">Layer 3 — Per-GPU EGL/Vulkan Renderer &amp; Cross-GPU Copy</span>
+              <span class="layer-tag b-green">Hyprland GL/Vk</span>
+            </div>
+            <div class="layer-brief">CGLDeviceContext (0 MiB AI Mode), CGLTexture (EXTERNAL_OES LINEAR), CGLForeignTexture (retarget + push), GLVulkanCopy</div>
+          </button>
+
+          <button class="layer-btn" data-layer="2" style="border-left-color: var(--amber);">
+            <div class="layer-top">
+              <span class="layer-name">Layer 2 — Aquamarine (Multi-GPU DRM/KMS Backend)</span>
+              <span class="layer-tag b-amber">6 files</span>
+            </div>
+            <div class="layer-brief">Native per-GPU swapchain, directScanoutFB, dumbAllocator HW cursor, multi-backend CDRMBufferAttachment</div>
+          </button>
+
+          <button class="layer-btn" data-layer="1" style="border-left-color: var(--red);">
+            <div class="layer-top">
+              <span class="layer-name">Layer 1 — Hardware, Kernel Drivers &amp; DRM/DMA-BUF</span>
+              <span class="layer-tag b-red">Physical Base</span>
+            </div>
+            <div class="layer-brief">Radeon 680M (card1) + RTX 4090 TB3 Gen2 (card0), amdgpu + nvidia-drm (8-bit, fbdev=0), DMA-BUF &amp; sync_file</div>
+          </button>
+        </div>
+
+        <div class="layer-detail" id="layerDetail"></div>
+      </div>
+    </section>
+
+    <!-- 03. THE 3 FRAME PATHS -->
+    <section id="paths">
+      <h2><span class="sec-num">03</span> The 3 Frame Paths (Client to Display)</h2>
+      <p class="sec-intro">
+        Depending on which GPU rendered the client buffer and which GPU drives the target display,
+        the compositor automatically selects one of three execution paths:
+      </p>
+
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="path-native">1. Native (Same GPU — Zero TB3 Copy)</button>
+        <button class="tab-btn" data-tab="path-cross">2. Cross-GPU (AMD ↔ 4090 over TB3)</button>
+        <button class="tab-btn" data-tab="path-shm">3. SHM (CPU / Software Rendering)</button>
+      </div>
+
+      <div class="tab-panel active" id="path-native">
+        <div class="grid-2">
+          <div class="card">
+            <h4>4K@120Hz Display (4090 Client → 4090 Output) <span class="badge b-green">119.5 FPS</span></h4>
+            <ul>
+              <li><strong>Launch routing:</strong> <code>run-on-focused-gpu</code> detects focus on <code>HDMI-A-3</code> and sets <code>10_nvidia.json</code> + <code>--render-node-override</code> for the 4090.</li>
+              <li><strong>Allocation:</strong> <code>LinuxDMABUF</code> advertises NVIDIA <code>BLOCK_LINEAR_2D</code>. Buffers live exclusively in 4090 VRAM.</li>
+              <li><strong>Fullscreen (Direct Scanout):</strong> <code>CDRMOutput::directScanoutFB()</code> hands the client buffer directly to the 4090 KMS plane — <strong>0 composition passes, 119.88 FPS</strong>.</li>
+              <li><strong>Windowed (Composed):</strong> <code>CommitTiming</code> releases the commit immediately + <code>late_latch</code> v2 composes 2.8 ms before vblank on the 4090 → <strong>119.5 FPS, 3–6 MB/s TB3, 0 stalls</strong>.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h4>4K@60Hz Display (AMD Client → AMD Output) <span class="badge b-cyan">60.0 FPS</span></h4>
+            <ul>
+              <li><strong>Launch routing:</strong> when focused on the iGPU display, <code>run-on-focused-gpu</code> clears NVIDIA vars and enforces <code>50_mesa.json</code> + <code>radeon_icd.json</code>.</li>
+              <li><strong>Composition:</strong> runs 100% on the Radeon 680M (<code>card1</code>) in unified APU memory — <strong>0 bytes cross Thunderbolt</strong>.</li>
+              <li><strong>Scheduling:</strong> <code>late_latch</code> applies a <code>6.0–7.5 ms</code> budget for ≤ 90 Hz displays, backed by a 30-second self-protection circuit breaker.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="path-cross">
+        <div class="grid-2">
+          <div class="card">
+            <h4>AMD → 4090 Output (iGPU Client Dragged to eGPU TV) <span class="badge b-cyan">Direct LINEAR</span></h4>
+            <ul>
+              <li><strong>Border hysteresis (500 ms + 3 s cooldown):</strong> prevents Mesa swapchain reallocation when a window merely brushes the display border.</li>
+              <li><strong>Direct LINEAR import (<code>390c050</code> + <code>8081b6a</code>):</strong> <code>LinuxDMABUF</code> omits AMD DCC tiled tranches → Mesa allocates <code>LINEAR</code> → <code>CGLTexture</code> imports directly on the 4090 via <code>GL_TEXTURE_EXTERNAL_OES</code>. Toggleable live via <code>direct_linear</code>.</li>
+              <li><strong>Zero-Copy fallback:</strong> for tiled buffers, <code>CGLForeignTexture</code> maintains 1 texture per surface+GPU (<code>retarget()</code> + <code>tryPushZeroCopy()</code> on commit) with a 256 px-stepped <code>LINEAR</code> staging pool.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h4>4090 → AMD Output (eGPU Client Dragged to iGPU TV) <span class="badge b-violet">Vulkan DMA</span></h4>
+            <ul>
+              <li><strong>Push on commit:</strong> <code>SurfaceState::textureFor(PRIMARY)</code> caches the <code>CGLForeignTexture</code> in <code>deviceTextures[0]</code>, enabling <code>retarget()</code> + <code>tryPushZeroCopy()</code> in the reverse direction too.</li>
+              <li><strong>Vulkan copy engine (<code>GLVulkanCopy</code>):</strong> asynchronously copies damaged rects from 4090 block-linear VRAM into the <code>LINEAR</code> staging pool with a 6-entry <code>VkImage</code> cache (immediate eviction on resize).</li>
+              <li><strong>Off-frame harvest &amp; backpressure:</strong> when the <code>ready</code> sync_file signals, <code>doOnReadable</code> runs <code>harvestZeroCopy()</code>, damages only the window box, and flushes held frame callbacks (50 ms hard timeout + automatic flush on cancellation).</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="path-shm">
+        <div class="card">
+          <h4>SHM Surfaces (Waybar, swaybg, popups, software apps) <span class="badge b-green">0 stalls in 76ad5a5</span></h4>
+          <ul>
+            <li><strong>No redundant primary upload:</strong> <code>SurfaceState::updateSynchronousTexture()</code> respects <code>keepPrimaryCurrent</code> — secondary-only SHM surfaces skip the AMD upload (<code>pri 0KB</code>) while keeping <code>m_current.texture</code> non-null.</li>
+            <li><strong>No repeated <code>copyTextureTo</code> stalls:</strong> 1-second <code>deviceLastSeen</code> tracking ensures direct CPU-to-eGPU uploads persist across workspace/monitor moves.</li>
+            <li><strong>3-second off-monitor hysteresis:</strong> keeps secondary textures alive while accumulating per-GPU damage in <code>devicePendingDamage</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04. THE 8.33 MS CYCLE -->
+    <section id="pacing">
+      <h2><span class="sec-num">04</span> How 85 FPS Became 119.5 FPS (The 8.33 ms Cycle)</h2>
+      <p class="sec-intro">
+        Even at idle clocks (210 MHz), the RTX 4090 composes a 4K frame in just <strong>1.1 ms</strong>.
+        Windowed NVIDIA clients were capped at ~85 FPS (and 60 FPS whenever another window animated) strictly due to
+        <strong>timing inside the 8.33 ms vblank interval</strong>:
+      </p>
+
+      <div class="svg-card">
+        <svg viewBox="0 0 920 250" width="100%" xmlns="http://www.w3.org/2000/svg" style="display:block">
+          <line x1="80" y1="20" x2="80" y2="230" stroke="#334155" stroke-dasharray="4 4"/>
+          <line x1="480" y1="20" x2="480" y2="230" stroke="#38bdf8" stroke-dasharray="4 4"/>
+          <line x1="880" y1="20" x2="880" y2="230" stroke="#334155" stroke-dasharray="4 4"/>
+
+          <text x="80" y="14" fill="#94a3b8" font-size="11" text-anchor="middle" font-family="monospace">Vblank N (0 ms)</text>
+          <text x="480" y="14" fill="#38bdf8" font-size="11" text-anchor="middle" font-family="monospace" font-weight="bold">Vblank N+1 (8.33 ms)</text>
+          <text x="880" y="14" fill="#94a3b8" font-size="11" text-anchor="middle" font-family="monospace">Vblank N+2 (16.67 ms)</text>
+
+          <text x="14" y="68" fill="#ef4444" font-size="12" font-weight="bold" font-family="sans-serif">BEFORE</text>
+          <text x="14" y="83" fill="#94a3b8" font-size="10" font-family="monospace">85 FPS / 15.9ms</text>
+
+          <rect x="82" y="45" width="75" height="28" rx="5" fill="rgba(239,68,68,0.25)" stroke="#ef4444"/>
+          <text x="119" y="63" fill="#fecaca" font-size="10" text-anchor="middle" font-family="monospace">Early compose</text>
+
+          <rect x="165" y="45" width="285" height="28" rx="5" fill="rgba(245,158,11,0.16)" stroke="#f59e0b" stroke-dasharray="3 3"/>
+          <text x="307" y="63" fill="#fde68a" font-size="10" text-anchor="middle" font-family="monospace">CommitTiming locks until -0.5 ms (7.84 ms)</text>
+
+          <rect x="454" y="45" width="24" height="28" rx="4" fill="#ef4444"/>
+          <text x="466" y="88" fill="#fca5a5" font-size="10" text-anchor="middle" font-family="monospace">Too late! Misses N+1</text>
+
+          <rect x="484" y="45" width="85" height="28" rx="5" fill="rgba(239,68,68,0.22)" stroke="#ef4444"/>
+          <text x="526" y="63" fill="#fecaca" font-size="10" text-anchor="middle" font-family="monospace">Lands on N+2</text>
+
+          <text x="14" y="168" fill="#22c55e" font-size="12" font-weight="bold" font-family="sans-serif">AFTER</text>
+          <text x="14" y="183" fill="#94a3b8" font-size="10" font-family="monospace">119.5 FPS / 8.2ms</text>
+
+          <rect x="82" y="145" width="250" height="30" rx="5" fill="rgba(56,189,248,0.16)" stroke="#38bdf8"/>
+          <text x="207" y="164" fill="#bae6fd" font-size="10.5" text-anchor="middle" font-family="monospace">Open window (~5.5 ms): vblank callbacks + immediate CommitTiming</text>
+
+          <rect x="336" y="145" width="138" height="30" rx="5" fill="rgba(34,197,94,0.28)" stroke="#22c55e"/>
+          <text x="405" y="164" fill="#dcfce7" font-size="10.5" text-anchor="middle" font-family="monospace" font-weight="bold">Late-Latch (-2.8 ms)</text>
+
+          <circle cx="480" cy="160" r="7" fill="#22c55e"/>
+          <text x="480" y="198" fill="#86efac" font-size="11" text-anchor="middle" font-family="monospace" font-weight="bold">Presents on N+1! (1 vblank)</text>
+
+          <text x="207" y="218" fill="#64748b" font-size="10.5" text-anchor="middle" font-family="sans-serif">Vblank phase grid filters +0.3–1.0 ms NVIDIA flip-event jitter</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- 05. REAL HARDWARE BENCHMARKS -->
+    <section id="benchmarks">
+      <h2><span class="sec-num">05</span> Real Hardware Benchmarks</h2>
+      <p class="sec-intro">
+        Reproducible measurements on 4K@120Hz (<code>HDMI-A-3</code>) + 4K@60Hz (<code>HDMI-A-1</code>) using
+        <code>teste/regressao-real.sh</code> (isolated empty workspaces 91/92, floating 1280×720 windows, median of 3 runs) and <code>teste/medir-ritmo.sh</code>.
+      </p>
+
+      <h3>Frame-Pacing Matrix (<code>medir-ritmo.sh</code> on 120 Hz Display)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Workload on 120 Hz Output (<code>HDMI-A-3</code>)</th>
+              <th class="num">No late-latch (<code>50624d1</code>)</th>
+              <th class="num">Late-latch v1 (<code>1c19160</code>)</th>
+              <th class="num">Current (<code>0d48b06</code> / <code>76ad5a5</code>)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Real NVIDIA windowed app (<code>es2gears_wayland</code>)</td>
+              <td class="num warn">68–86 FPS</td>
+              <td class="num bad">61–65 FPS</td>
+              <td class="num good">113–119.5 FPS</td>
+            </tr>
+            <tr>
+              <td>Commit-to-screen latency (frame-callback client)</td>
+              <td class="num bad">15.76 ms</td>
+              <td class="num good">8.20 ms</td>
+              <td class="num good">8.14 ms</td>
+            </tr>
+            <tr>
+              <td>FIFO/NVIDIA 1 ms client (solo) — 1 vblank</td>
+              <td class="num bad">0% (14.59 ms)</td>
+              <td class="num good">99%</td>
+              <td class="num good">90% (7.09 ms)</td>
+            </tr>
+            <tr>
+              <td>FIFO/NVIDIA 3 ms client (solo) — 1 vblank</td>
+              <td class="num bad">0% (12.53 ms)</td>
+              <td class="num warn">60%</td>
+              <td class="num good">91–96% (5.11 ms)</td>
+            </tr>
+            <tr>
+              <td>FIFO/NVIDIA 3 ms client <strong>with another app animating</strong></td>
+              <td class="num bad">0% (12.83 ms)</td>
+              <td class="num warn">47%</td>
+              <td class="num good">77–82% (4.51 ms)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Regression Table (<code>medicoes.txt</code> — Stalls, TB3 Bandwidth &amp; CPU)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Commit &amp; Scenario</th>
+              <th class="num">120 Hz missed</th>
+              <th class="num">60 Hz missed</th>
+              <th class="num">Stalls ≥ 8 ms</th>
+              <th class="num">Worst stall</th>
+              <th class="num">TB3 rx/tx</th>
+              <th class="num">Hypr CPU</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono">f79ad31 [native] (before)</td>
+              <td class="num">471</td>
+              <td class="num">0</td>
+              <td class="num warn">6</td>
+              <td class="num warn">9.2 ms</td>
+              <td class="num bad">574/145 MB/s</td>
+              <td class="num">15.0%</td>
+            </tr>
+            <tr>
+              <td class="mono">390c050 [cross] (before)</td>
+              <td class="num">797</td>
+              <td class="num">125</td>
+              <td class="num warn">3</td>
+              <td class="num bad">19.9 ms</td>
+              <td class="num bad">876/377 MB/s</td>
+              <td class="num">14.5%</td>
+            </tr>
+            <tr>
+              <td class="mono">529da33 [shm] (before SHM fix)</td>
+              <td class="num">1022</td>
+              <td class="num">73</td>
+              <td class="num bad">584</td>
+              <td class="num bad">29.9 ms</td>
+              <td class="num">551/152 MB/s</td>
+              <td class="num bad">75.8%</td>
+            </tr>
+            <tr>
+              <td class="mono">1b0e2b5 [shm] (after SHM fix)</td>
+              <td class="num">669</td>
+              <td class="num good">1</td>
+              <td class="num good">0</td>
+              <td class="num good">0.0 ms</td>
+              <td class="num">335/121 MB/s</td>
+              <td class="num good">15.4%</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>0d48b06 [native] (6 s, post CommitTiming)</strong></td>
+              <td class="num good"><strong>36 (1 steady)</strong></td>
+              <td class="num good">7</td>
+              <td class="num good"><strong>0</strong></td>
+              <td class="num good"><strong>0.0 ms</strong></td>
+              <td class="num good"><strong>6/3 MB/s</strong></td>
+              <td class="num">17.2%</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 06. HARDWARE & DUAL-HDMI AI MODE -->
+    <section id="hardware">
+      <h2><span class="sec-num">06</span> Hardware Topology &amp; Dual-HDMI AI Mode</h2>
       <div class="grid-2">
         <div class="card">
-          <h4>4K@120Hz Display (4090 Client → 4090 Output) <span class="badge b-green">119.5 FPS</span></h4>
+          <h4>System &amp; Bus Constraints</h4>
           <ul>
-            <li><strong>Launch routing:</strong> <code>run-on-focused-gpu</code> detects focus on <code>HDMI-A-3</code> and sets <code>10_nvidia.json</code> + <code>--render-node-override</code> for the 4090.</li>
-            <li><strong>Allocation:</strong> <code>LinuxDMABUF</code> advertises NVIDIA <code>BLOCK_LINEAR_2D</code>. Buffers live exclusively in 4090 VRAM.</li>
-            <li><strong>Fullscreen (Direct Scanout):</strong> <code>CDRMOutput::directScanoutFB()</code> hands the client buffer directly to the 4090 KMS plane — <strong>0 composition passes, 119.88 FPS</strong>.</li>
-            <li><strong>Windowed (Composed):</strong> <code>CommitTiming</code> releases the commit immediately + <code>late_latch</code> v2 composes 2.8 ms before vblank on the 4090 → <strong>119.5 FPS, 3–6 MB/s TB3, 0 stalls</strong>.</li>
+            <li><strong>Host:</strong> Minisforum UM690 (Ryzen 9 6900HX + <strong>Radeon 680M</strong> = <code>card1</code> / <code>renderD128</code> / PCI <code>0000:35:00.0</code>).</li>
+            <li><strong>eGPU:</strong> <strong>RTX 4090</strong> via Intel JHL7440 Titan Ridge dock (<code>card0</code> / <code>renderD129</code> / PCI <code>0000:07:00.0</code>), NVIDIA open driver <code>620.85.02</code>.</li>
+            <li><strong>TB3 link:</strong> 20 Gb/s (2 lanes × 10 Gb/s) + PCIe Gen2 slot lock via <code>egpu-guard.service</code> (0 AER/DLP errors).</li>
+            <li><strong>4K@120Hz stability:</strong> <code>nvidia_modeset.hdmi_deepcolor=0 nvidia_modeset.max_output_color_depth=8 nvidia_drm.fbdev=0</code> in GRUB eliminates flip timeouts.</li>
           </ul>
         </div>
         <div class="card">
-          <h4>4K@60Hz Display (AMD Client → AMD Output) <span class="badge b-cyan">60.0 FPS</span></h4>
+          <h4>Dual-HDMI Switching (AI Mode ↔ 4K120 Mode)</h4>
           <ul>
-            <li><strong>Launch routing:</strong> when focused on the iGPU display, <code>run-on-focused-gpu</code> clears NVIDIA vars and enforces <code>50_mesa.json</code> + <code>radeon_icd.json</code>.</li>
-            <li><strong>Composition:</strong> runs 100% on the Radeon 680M (<code>card1</code>) in unified APU memory — <strong>0 bytes cross Thunderbolt</strong>.</li>
-            <li><strong>Scheduling:</strong> <code>late_latch</code> applies a <code>6.0–7.5 ms</code> budget for ≤ 90 Hz displays, backed by a 30-second self-protection circuit breaker.</li>
+            <li><strong>TV HDMI 1</strong> → Host Mini PC (<code>HDMI-A-2</code>, AMD iGPU).</li>
+            <li><strong>TV HDMI 2</strong> → RTX 4090 (<code>HDMI-A-3</code>, eGPU 4K120).</li>
+            <li><strong>AI Mode (<code>modo-tcl ia</code>):</strong> disables <code>HDMI-A-3</code> and enables <code>HDMI-A-2</code>. Hyprland calls <code>releaseUnusedDevices()</code> and destroys all 4090 EGL/Vulkan contexts → <strong>0 MiB VRAM used</strong>, 100% free for CUDA/LLMs.</li>
+            <li><strong>4K120 Mode (<code>modo-tcl 4090</code>):</strong> enables <code>HDMI-A-3</code> at <code>3840x2160@119.88Hz</code> and disables <code>HDMI-A-2</code>.</li>
           </ul>
         </div>
       </div>
-    </div>
+    </section>
 
-    <div class="tab-panel" id="path-cross">
-      <div class="grid-2">
-        <div class="card">
-          <h4>AMD → 4090 Output (iGPU Client Dragged to eGPU TV) <span class="badge b-cyan">Direct LINEAR</span></h4>
-          <ul>
-            <li><strong>Border hysteresis (500 ms + 3 s cooldown):</strong> prevents Mesa swapchain reallocation when a window merely brushes the display border.</li>
-            <li><strong>Direct LINEAR import (<code>390c050</code> + <code>8081b6a</code>):</strong> <code>LinuxDMABUF</code> omits AMD DCC tiled tranches → Mesa allocates <code>LINEAR</code> → <code>CGLTexture</code> imports directly on the 4090 via <code>GL_TEXTURE_EXTERNAL_OES</code>. Toggleable live via <code>direct_linear</code>.</li>
-            <li><strong>Zero-Copy fallback:</strong> for tiled buffers, <code>CGLForeignTexture</code> maintains 1 texture per surface+GPU (<code>retarget()</code> + <code>tryPushZeroCopy()</code> on commit) with a 256 px-stepped <code>LINEAR</code> staging pool.</li>
-          </ul>
-        </div>
-        <div class="card">
-          <h4>4090 → AMD Output (eGPU Client Dragged to iGPU TV) <span class="badge b-violet">Vulkan DMA</span></h4>
-          <ul>
-            <li><strong>Push on commit:</strong> <code>SurfaceState::textureFor(PRIMARY)</code> caches the <code>CGLForeignTexture</code> in <code>deviceTextures[0]</code>, enabling <code>retarget()</code> + <code>tryPushZeroCopy()</code> in the reverse direction too.</li>
-            <li><strong>Vulkan copy engine (<code>GLVulkanCopy</code>):</strong> asynchronously copies damaged rects from 4090 block-linear VRAM into the <code>LINEAR</code> staging pool with a 6-entry <code>VkImage</code> cache (immediate eviction on resize).</li>
-            <li><strong>Off-frame harvest &amp; backpressure:</strong> when the <code>ready</code> sync_file signals, <code>doOnReadable</code> runs <code>harvestZeroCopy()</code>, damages only the window box, and flushes held frame callbacks (50 ms hard timeout + automatic flush on cancellation).</li>
-          </ul>
-        </div>
+    <!-- 07. BUILD & INSTALL FROM SCRATCH -->
+    <section id="build">
+      <h2><span class="sec-num">07</span> Build &amp; Install from Scratch</h2>
+      <p class="sec-intro">
+        Everything builds into a self-contained local <code>prefix/</code> directory — <strong>never touching <code>/usr</code></strong> —
+        so your stock distribution Hyprland session remains 100% intact.
+      </p>
+
+      <h3>Step 1 — Clone exact upstream tags &amp; apply patches</h3>
+      <div class="code-wrap">
+        <div class="code-head"><span>bash — clone &amp; patch</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
+<pre>git clone https://github.com/CyberCastleLab/hyprland-multigpu.git
+cd hyprland-multigpu
+
+# Clone matching upstream tags
+git clone --branch v0.16.0 https://github.com/hyprwm/aquamarine.git aquamarine-0.16.0
+git clone --branch v0.57.2 https://github.com/hyprwm/Hyprland.git Hyprland-0.57.2
+
+# Apply the clean multi-GPU patches
+git -C aquamarine-0.16.0 apply ../patches/aquamarine-0.16.0-multigpu-scanout-direto.patch
+git -C Hyprland-0.57.2 apply ../patches/hyprland-0.57.2-multigpu-v6.patch</pre>
       </div>
-    </div>
 
-    <div class="tab-panel" id="path-shm">
-      <div class="card">
-        <h4>SHM Surfaces (Waybar, swaybg, popups, software apps) <span class="badge b-green">0 stalls in 76ad5a5</span></h4>
-        <ul>
-          <li><strong>No redundant primary upload:</strong> <code>SurfaceState::updateSynchronousTexture()</code> respects <code>keepPrimaryCurrent</code> — secondary-only SHM surfaces skip the AMD upload (<code>pri 0KB</code>) while keeping <code>m_current.texture</code> non-null.</li>
-          <li><strong>No repeated <code>copyTextureTo</code> stalls:</strong> 1-second <code>deviceLastSeen</code> tracking ensures direct CPU-to-eGPU uploads persist across workspace/monitor moves.</li>
-          <li><strong>3-second off-monitor hysteresis:</strong> keeps secondary textures alive while accumulating per-GPU damage in <code>devicePendingDamage</code>.</li>
-        </ul>
+      <h3>Step 2 — Build Aquamarine &amp; Hyprland into isolated <code>prefix/</code></h3>
+      <div class="code-wrap">
+        <div class="code-head"><span>bash — cmake + ninja</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
+<pre>P="$PWD/prefix"
+
+# 1. Aquamarine (6-file multi-GPU DRM/KMS backend)
+cmake -S aquamarine-0.16.0 -B aquamarine-0.16.0/build -G Ninja \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX="$P"
+cmake --build aquamarine-0.16.0/build -j8
+cmake --install aquamarine-0.16.0/build
+
+# 2. Hyprland (RPATH pinned to prefix/lib)
+PKG_CONFIG_PATH="$P/lib/pkgconfig:$P/share/pkgconfig" \
+cmake -S Hyprland-0.57.2 -B Hyprland-0.57.2/build -G Ninja \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX="$P" \
+  -DNO_HYPRPM=ON -DBUILD_TESTING=OFF \
+  -DCMAKE_BUILD_RPATH="$P/lib" -DCMAKE_INSTALL_RPATH="$P/lib" \
+  -DPython3_EXECUTABLE=/usr/bin/python3
+cmake --build Hyprland-0.57.2/build -j12
+
+# 3. Promote binary atomically &amp; freeze volatile Arch .so dependencies
+./teste/promover-build.sh</pre>
       </div>
-    </div>
-  </section>
 
-  <!-- 3. THE 8.33 MS CYCLE -->
-  <section id="pacing">
-    <h2><span class="sec-num">03</span> How 85 FPS Became 119.5 FPS (The 8.33 ms Cycle)</h2>
-    <p class="sec-intro">
-      Even at idle clocks (210 MHz), the RTX 4090 composes a 4K frame in just <strong>1.1 ms</strong>.
-      Windowed NVIDIA clients were capped at ~85 FPS (and 60 FPS whenever another window animated) strictly due to
-      <strong>timing inside the 8.33 ms vblank interval</strong>:
-    </p>
-
-    <div class="svg-card">
-      <svg viewBox="0 0 920 250" width="100%" xmlns="http://www.w3.org/2000/svg" style="display:block">
-        <line x1="80" y1="20" x2="80" y2="230" stroke="#334155" stroke-dasharray="4 4"/>
-        <line x1="480" y1="20" x2="480" y2="230" stroke="#38bdf8" stroke-dasharray="4 4"/>
-        <line x1="880" y1="20" x2="880" y2="230" stroke="#334155" stroke-dasharray="4 4"/>
-
-        <text x="80" y="14" fill="#94a3b8" font-size="11" text-anchor="middle" font-family="monospace">Vblank N (0 ms)</text>
-        <text x="480" y="14" fill="#38bdf8" font-size="11" text-anchor="middle" font-family="monospace" font-weight="bold">Vblank N+1 (8.33 ms)</text>
-        <text x="880" y="14" fill="#94a3b8" font-size="11" text-anchor="middle" font-family="monospace">Vblank N+2 (16.67 ms)</text>
-
-        <text x="14" y="68" fill="#ef4444" font-size="12" font-weight="bold" font-family="sans-serif">BEFORE</text>
-        <text x="14" y="83" fill="#94a3b8" font-size="10" font-family="monospace">85 FPS / 15.9ms</text>
-
-        <rect x="82" y="45" width="75" height="28" rx="5" fill="rgba(239,68,68,0.25)" stroke="#ef4444"/>
-        <text x="119" y="63" fill="#fecaca" font-size="10" text-anchor="middle" font-family="monospace">Early compose</text>
-
-        <rect x="165" y="45" width="285" height="28" rx="5" fill="rgba(245,158,11,0.16)" stroke="#f59e0b" stroke-dasharray="3 3"/>
-        <text x="307" y="63" fill="#fde68a" font-size="10" text-anchor="middle" font-family="monospace">CommitTiming locks until -0.5 ms (7.84 ms)</text>
-
-        <rect x="454" y="45" width="24" height="28" rx="4" fill="#ef4444"/>
-        <text x="466" y="88" fill="#fca5a5" font-size="10" text-anchor="middle" font-family="monospace">Too late! Misses N+1</text>
-
-        <rect x="484" y="45" width="85" height="28" rx="5" fill="rgba(239,68,68,0.22)" stroke="#ef4444"/>
-        <text x="526" y="63" fill="#fecaca" font-size="10" text-anchor="middle" font-family="monospace">Lands on N+2</text>
-
-        <text x="14" y="168" fill="#22c55e" font-size="12" font-weight="bold" font-family="sans-serif">AFTER</text>
-        <text x="14" y="183" fill="#94a3b8" font-size="10" font-family="monospace">119.5 FPS / 8.2ms</text>
-
-        <rect x="82" y="145" width="250" height="30" rx="5" fill="rgba(56,189,248,0.16)" stroke="#38bdf8"/>
-        <text x="207" y="164" fill="#bae6fd" font-size="10.5" text-anchor="middle" font-family="monospace">Open window (~5.5 ms): vblank callbacks + immediate CommitTiming</text>
-
-        <rect x="336" y="145" width="138" height="30" rx="5" fill="rgba(34,197,94,0.28)" stroke="#22c55e"/>
-        <text x="405" y="164" fill="#dcfce7" font-size="10.5" text-anchor="middle" font-family="monospace" font-weight="bold">Late-Latch (-2.8 ms)</text>
-
-        <circle cx="480" cy="160" r="7" fill="#22c55e"/>
-        <text x="480" y="198" fill="#86efac" font-size="11" text-anchor="middle" font-family="monospace" font-weight="bold">Presents on N+1! (1 vblank)</text>
-
-        <text x="207" y="218" fill="#64748b" font-size="10.5" text-anchor="middle" font-family="sans-serif">Vblank phase grid filters +0.3–1.0 ms NVIDIA flip-event jitter</text>
-      </svg>
-    </div>
-  </section>
-
-  <!-- 4. BENCHMARKS -->
-  <section id="benchmarks">
-    <h2><span class="sec-num">04</span> Real Hardware Benchmarks</h2>
-    <p class="sec-intro">
-      Reproducible measurements on 4K@120Hz (<code>HDMI-A-3</code>) + 4K@60Hz (<code>HDMI-A-1</code>) using
-      <code>teste/regressao-real.sh</code> (isolated empty workspaces 91/92, floating 1280×720 windows, median of 3 runs) and <code>teste/medir-ritmo.sh</code>.
-    </p>
-
-    <h3>Frame-Pacing Matrix (<code>medir-ritmo.sh</code> on 120 Hz Display)</h3>
-    <table>
-      <thead>
-        <tr>
-          <th>Workload on 120 Hz Output (<code>HDMI-A-3</code>)</th>
-          <th class="num">No late-latch (<code>50624d1</code>)</th>
-          <th class="num">Late-latch v1 (<code>1c19160</code>)</th>
-          <th class="num">Current (<code>0d48b06</code> / <code>76ad5a5</code>)</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td>Real NVIDIA windowed app (<code>es2gears_wayland</code>)</td>
-          <td class="num warn">68–86 FPS</td>
-          <td class="num bad">61–65 FPS</td>
-          <td class="num good">113–119.5 FPS</td>
-        </tr>
-        <tr>
-          <td>Commit-to-screen latency (frame-callback client)</td>
-          <td class="num bad">15.76 ms</td>
-          <td class="num good">8.20 ms</td>
-          <td class="num good">8.14 ms</td>
-        </tr>
-        <tr>
-          <td>FIFO/NVIDIA 1 ms client (solo) — 1 vblank</td>
-          <td class="num bad">0% (14.59 ms)</td>
-          <td class="num good">99%</td>
-          <td class="num good">90% (7.09 ms)</td>
-        </tr>
-        <tr>
-          <td>FIFO/NVIDIA 3 ms client (solo) — 1 vblank</td>
-          <td class="num bad">0% (12.53 ms)</td>
-          <td class="num warn">60%</td>
-          <td class="num good">91–96% (5.11 ms)</td>
-        </tr>
-        <tr>
-          <td>FIFO/NVIDIA 3 ms client <strong>with another app animating</strong></td>
-          <td class="num bad">0% (12.83 ms)</td>
-          <td class="num warn">47%</td>
-          <td class="num good">77–82% (4.51 ms)</td>
-        </tr>
-      </tbody>
-    </table>
-
-    <h3>Regression Table (<code>medicoes.txt</code> — Stalls, TB3 Bandwidth &amp; CPU)</h3>
-    <table>
-      <thead>
-        <tr>
-          <th>Commit &amp; Scenario</th>
-          <th class="num">120 Hz missed</th>
-          <th class="num">60 Hz missed</th>
-          <th class="num">Stalls ≥ 8 ms</th>
-          <th class="num">Worst stall</th>
-          <th class="num">TB3 rx/tx</th>
-          <th class="num">Hypr CPU</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td class="mono">f79ad31 [native] (before)</td>
-          <td class="num">471</td>
-          <td class="num">0</td>
-          <td class="num warn">6</td>
-          <td class="num warn">9.2 ms</td>
-          <td class="num bad">574/145 MB/s</td>
-          <td class="num">15.0%</td>
-        </tr>
-        <tr>
-          <td class="mono">390c050 [cross] (before)</td>
-          <td class="num">797</td>
-          <td class="num">125</td>
-          <td class="num warn">3</td>
-          <td class="num bad">19.9 ms</td>
-          <td class="num bad">876/377 MB/s</td>
-          <td class="num">14.5%</td>
-        </tr>
-        <tr>
-          <td class="mono">529da33 [shm] (before SHM fix)</td>
-          <td class="num">1022</td>
-          <td class="num">73</td>
-          <td class="num bad">584</td>
-          <td class="num bad">29.9 ms</td>
-          <td class="num">551/152 MB/s</td>
-          <td class="num bad">75.8%</td>
-        </tr>
-        <tr>
-          <td class="mono">1b0e2b5 [shm] (after SHM fix)</td>
-          <td class="num">669</td>
-          <td class="num good">1</td>
-          <td class="num good">0</td>
-          <td class="num good">0.0 ms</td>
-          <td class="num">335/121 MB/s</td>
-          <td class="num good">15.4%</td>
-        </tr>
-        <tr>
-          <td class="mono"><strong>0d48b06 [native] (6 s, post CommitTiming)</strong></td>
-          <td class="num good"><strong>36 (1 steady)</strong></td>
-          <td class="num good">7</td>
-          <td class="num good"><strong>0</strong></td>
-          <td class="num good"><strong>0.0 ms</strong></td>
-          <td class="num good"><strong>6/3 MB/s</strong></td>
-          <td class="num">17.2%</td>
-        </tr>
-      </tbody>
-    </table>
-  </section>
-
-  <!-- 5. HARDWARE & DUAL-HDMI AI MODE -->
-  <section id="hardware">
-    <h2><span class="sec-num">05</span> Hardware Topology &amp; Dual-HDMI AI Mode</h2>
-    <div class="grid-2">
-      <div class="card">
-        <h4>System &amp; Bus Constraints</h4>
-        <ul>
-          <li><strong>Host:</strong> Minisforum UM690 (Ryzen 9 6900HX + <strong>Radeon 680M</strong> = <code>card1</code> / <code>renderD128</code> / PCI <code>0000:35:00.0</code>).</li>
-          <li><strong>eGPU:</strong> <strong>RTX 4090</strong> via Intel JHL7440 Titan Ridge dock (<code>card0</code> / <code>renderD129</code> / PCI <code>0000:07:00.0</code>), NVIDIA open driver <code>620.85.02</code>.</li>
-          <li><strong>TB3 link:</strong> 20 Gb/s (2 lanes × 10 Gb/s) + PCIe Gen2 slot lock via <code>egpu-guard.service</code> (0 AER/DLP errors).</li>
-          <li><strong>4K@120Hz stability:</strong> <code>nvidia_modeset.hdmi_deepcolor=0 nvidia_modeset.max_output_color_depth=8 nvidia_drm.fbdev=0</code> in GRUB eliminates flip timeouts.</li>
-        </ul>
+      <h3>Step 3 — Register GDM / Display Manager Session &amp; GPU Ordering</h3>
+      <div class="code-wrap">
+        <div class="code-head"><span>/usr/share/wayland-sessions/hyprland-multigpu.desktop</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
+<pre>[Desktop Entry]
+Name=Hyprland (Multi-GPU)
+Comment=Per-GPU native Hyprland 0.57.2 + Aquamarine 0.16.0 with crash rollback
+Exec=/path/to/hyprland-multigpu/teste/sessao-multigpu.sh
+Type=Application</pre>
       </div>
-      <div class="card">
-        <h4>Dual-HDMI Switching (AI Mode ↔ 4K120 Mode)</h4>
-        <ul>
-          <li><strong>TV HDMI 1</strong> → Host Mini PC (<code>HDMI-A-2</code>, AMD iGPU).</li>
-          <li><strong>TV HDMI 2</strong> → RTX 4090 (<code>HDMI-A-3</code>, eGPU 4K120).</li>
-          <li><strong>AI Mode (<code>modo-tcl ia</code>):</strong> disables <code>HDMI-A-3</code> and enables <code>HDMI-A-2</code>. Hyprland calls <code>releaseUnusedDevices()</code> and destroys all 4090 EGL/Vulkan contexts → <strong>0 MiB VRAM used</strong>, 100% free for CUDA/LLMs.</li>
-          <li><strong>4K120 Mode (<code>modo-tcl 4090</code>):</strong> enables <code>HDMI-A-3</code> at <code>3840x2160@119.88Hz</code> and disables <code>HDMI-A-2</code>.</li>
-        </ul>
+
+      <div class="callout c-cyan">
+        <strong>Primary GPU ordering (<code>AQ_DRM_DEVICES</code>):</strong> Always list your <strong>iGPU first</strong>
+        and your <strong>eGPU second</strong> in <code>hyprland.conf</code> (e.g.
+        <code>env = AQ_DRM_DEVICES,/dev/dri/by-path/pci-0000:35:00.0-card:/dev/dri/by-path/pci-0000:07:00.0-card</code>).
+        Using <code>/dev/dri/by-path/...</code> guarantees stable ordering even if <code>card0</code>/<code>card1</code>
+        swap across reboots, and allows the secondary eGPU context to tear down cleanly to <strong>0 MiB VRAM</strong> in AI Mode.
       </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- 6. OPERATIONS -->
-  <section id="operations">
-    <h2><span class="sec-num">06</span> Daily Operations &amp; Rolling-Release Safety</h2>
+    <!-- 08. DAILY OPERATIONS -->
+    <section id="operations">
+      <h2><span class="sec-num">08</span> Daily Operations &amp; Rolling-Release Safety</h2>
 
-    <div class="callout c-green">
-      <strong>Safe to run <code>pacman -Syu</code> and <code>yay</code> at any time.</strong>
-      No system packages are held back. <code>promover-build.sh</code> freezes 87 volatile shared libraries
-      (<code>libaquamarine</code>, <code>libhypr*</code>, 65 <code>libabsl_*</code>, <code>libicu*</code>,
-      <code>libjxl*</code>, <code>liblua</code>, <code>libre2</code>, <code>libSPIRV*</code>) into <code>prefix/lib/</code>.
-      The stock GDM session continues running the latest Arch <code>/usr/bin/Hyprland</code>, while the
-      <strong>Hyprland (Multi-GPU)</strong> session launches <code>sessao-multigpu.sh → prefix/bin/Hyprland-atual</code>
-      with automatic crash rollback (<code>current → previous → /usr/bin/Hyprland</code>).
-    </div>
+      <div class="callout c-green">
+        <strong>Safe to run <code>pacman -Syu</code> and <code>yay</code> at any time.</strong>
+        No system packages are held back. <code>promover-build.sh</code> freezes 87 volatile shared libraries
+        (<code>libaquamarine</code>, <code>libhypr*</code>, 65 <code>libabsl_*</code>, <code>libicu*</code>,
+        <code>libjxl*</code>, <code>liblua</code>, <code>libre2</code>, <code>libSPIRV*</code>) into <code>prefix/lib/</code>.
+        The stock GDM session continues running the latest Arch <code>/usr/bin/Hyprland</code>, while the
+        <strong>Hyprland (Multi-GPU)</strong> session launches <code>sessao-multigpu.sh → prefix/bin/Hyprland-atual</code>
+        with automatic crash rollback (<code>current → previous → /usr/bin/Hyprland</code>).
+      </div>
 
-    <h3>Build &amp; promote a new binary (low CPU/IO priority)</h3>
-    <div class="code-wrap">
-      <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      <h3>Rebuild &amp; promote a new binary (low CPU/IO priority)</h3>
+      <div class="code-wrap">
+        <div class="code-head"><span>bash — background-friendly build</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
 <pre>cd ~/www3/hyprland-multigpu/Hyprland-0.57.2
-setsid -w sh -c 'echo 19 > /proc/self/autogroup; exec nice -n19 ionice -c3 cmake --build build -j12'
-cd ~/www3/hyprland-multigpu && ./teste/promover-build.sh</pre>
-    </div>
+setsid -w sh -c 'echo 19 &gt; /proc/self/autogroup; exec nice -n19 ionice -c3 cmake --build build -j12'
+cd ~/www3/hyprland-multigpu &amp;&amp; ./teste/promover-build.sh</pre>
+      </div>
 
-    <h3>Toggle AI Mode ↔ 4K120 Mode (dual-HDMI TCL)</h3>
-    <div class="code-wrap">
-      <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      <h3>Toggle AI Mode ↔ 4K120 Mode (dual-HDMI TCL)</h3>
+      <div class="code-wrap">
+        <div class="code-head"><span>bash — modo-tcl</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
 <pre>modo-tcl ia       # Frees the 4090 (0 MiB VRAM), switches TCL to HDMI-A-2 (AMD)
 modo-tcl 4090     # Restores 4K@120Hz on the 4090 (HDMI-A-3)
 modo-tcl toggle   # Toggles between modes</pre>
-    </div>
+      </div>
 
-    <h3>Live runtime A/B toggles (no session restart required)</h3>
-    <div class="code-wrap">
-      <button class="copy-btn" onclick="copyCode(this)">Copy</button>
-<pre># Disable any feature live (polled every 500 ms via stat):
-echo "late_latch" > /tmp/hypr-pergpu-disable
-# Flags: late_latch, backpressure, direct_linear, async_zc, vulkan_copy, feedback2a, async_pbo, priority_120hz, rtkit
-
-# Re-enable all:
-rm -f /tmp/hypr-pergpu-disable</pre>
-    </div>
-
-    <h3>Run benchmarks</h3>
-    <div class="code-wrap">
-      <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      <h3>Run reproducible benchmarks</h3>
+      <div class="code-wrap">
+        <div class="code-head"><span>bash — verification suite</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
 <pre>cd ~/www3/hyprland-multigpu
 ./teste/medir-ritmo.sh
 ./teste/regressao-real.sh 14 nativo 3
 ./teste/regressao-real.sh 14 cross 3
 ./teste/regressao-real.sh 14 shm 3</pre>
-    </div>
-  </section>
+      </div>
+    </section>
 
-  <!-- 7. HIGH-IMPACT UPSTREAM IMPROVEMENTS -->
-  <section id="upstream">
-    <h2><span class="sec-num">07</span> High-Impact Improvements for Upstream Hyprland &amp; Aquamarine</h2>
-    <p class="sec-intro">
-      Ordered by smallest diff-to-impact ratio, these five self-contained technical improvements would deliver the
-      largest real-world gains to upstream <strong>Hyprland</strong> and <strong>Aquamarine</strong> users — including
-      single-GPU high-refresh systems, laptops with hybrid GPUs, and external GPU setups.
-    </p>
+    <!-- 09. RUNTIME FLAGS, ENV VARS & PROBES -->
+    <section id="flags">
+      <h2><span class="sec-num">09</span> Runtime Flags, Environment Variables &amp; Probes</h2>
+      <p class="sec-intro">
+        Every major subsystem can be disabled live for A/B testing without restarting your session. Hyprland polls
+        <code>/tmp/hypr-pergpu-disable</code> every <strong>500 ms</strong> via <code>stat()</code>.
+      </p>
 
-    <div class="pr-card" style="border-left-color: var(--green);">
-      <h4>1. <code>wp_commit_timing</code> Early-Release for Upcoming Vblank <span class="badge b-green">Highest ROI · ~40 lines</span></h4>
-      <p>
-        <strong>Root cause in upstream:</strong> Clients such as NVIDIA <code>egl-wayland2</code> and Mesa attach a
-        <code>wp_commit_timing</code> target of <code>last_present + period - 0.5 ms</code> immediately after presentation.
-        Upstream <code>CommitTiming.cpp</code> locks the surface state behind a wall-clock timer until <code>-0.5 ms</code>
-        before vblank. By the time the timer fires, the compositor's composition window has already passed, causing ~40% of
-        frames to miss the vblank and capping 120 Hz windowed apps at ~85 FPS.
+      <div class="code-wrap">
+        <div class="code-head"><span>bash — live A/B toggle</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
+<pre># Disable one or more features live (whitespace/newline separated):
+printf "late_latch\ndirect_linear\n" &gt; /tmp/hypr-pergpu-disable
+
+# Re-enable everything immediately:
+rm -f /tmp/hypr-pergpu-disable</pre>
+      </div>
+
+      <div class="filter-bar">
+        <input type="text" id="flagFilter" placeholder="Filter flags (e.g. late_latch, vulkan, linear)..." />
+      </div>
+      <div class="table-wrap">
+        <table id="flagsTable">
+          <thead>
+            <tr>
+              <th>Flag Name</th>
+              <th>Subsystem</th>
+              <th>What happens when disabled</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono"><strong>late_latch</strong></td>
+              <td><code>MonitorFrameScheduler</code></td>
+              <td>Reverts from deadline-based late-latch v2 to immediate vblank-start composition (latency rises ~8.1 ms → 15.8 ms).</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>backpressure</strong></td>
+              <td><code>Compositor.cpp</code></td>
+              <td>Stops holding frame callbacks during cross-GPU async copies; clients can outrun TB3 staging transfers.</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>direct_linear</strong></td>
+              <td><code>LinuxDMABUF</code> / <code>GLTexture</code></td>
+              <td>Stops omitting AMD DCC tiled tranches on cross-GPU displays; falls back to <code>CGLForeignTexture</code> staging pool.</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>async_zc</strong></td>
+              <td><code>GLForeignTexture</code></td>
+              <td>Disables off-frame <code>harvestZeroCopy()</code> sync_file wakeup; reverts to inline frame-time harvest.</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>vulkan_copy</strong></td>
+              <td><code>GLVulkanCopy</code></td>
+              <td>Disables Vulkan DMA detiling engine for 4090 → AMD cross-GPU surfaces (falls back to GL copy path).</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>feedback2a</strong></td>
+              <td><code>LinuxDMABUF</code></td>
+              <td>Disables per-monitor dmabuf feedback tranche switching when dragging windows between GPUs.</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>async_pbo</strong></td>
+              <td><code>GLTexture</code></td>
+              <td>Disables asynchronous PBO path for SHM/staging uploads.</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>priority_120hz</strong></td>
+              <td><code>Monitor</code> / Scheduler</td>
+              <td>Disables high-refresh priority scheduling bias for ≥ 100 Hz outputs.</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>rtkit</strong></td>
+              <td>Realtime thread</td>
+              <td>Skips RTKit realtime priority request for the compositor thread.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Key Environment Variables &amp; Electron / Chromium Routing</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Variable / Flag</th>
+              <th>Scope</th>
+              <th>Purpose</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono">AQ_DRM_DEVICES</td>
+              <td>Hyprland session</td>
+              <td>Ordered list of DRM cards (<code>iGPU:eGPU</code> via <code>/dev/dri/by-path/...</code>). Primary is first.</td>
+            </tr>
+            <tr>
+              <td class="mono">__EGL_VENDOR_LIBRARY_FILENAMES</td>
+              <td>Per-client</td>
+              <td>Pins OpenGL/EGL apps to <code>10_nvidia.json</code> (4090) or <code>50_mesa.json</code> (AMD iGPU).</td>
+            </tr>
+            <tr>
+              <td class="mono">VK_DRIVER_FILES</td>
+              <td>Per-client</td>
+              <td>Pins Vulkan ICD to <code>nvidia_icd.json</code> or <code>radeon_icd.x86_64.json</code>.</td>
+            </tr>
+            <tr>
+              <td class="mono">--render-node-override=/dev/dri/renderD129</td>
+              <td>Chromium / Electron</td>
+              <td>Forces Chromium/Electron/Claude Desktop to allocate GBM/DMA-BUF on the exact GPU matching its EGL vendor, avoiding cross-GPU stalls.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Built-in C/C++ Diagnostic Probes (<code>experimentos/</code>)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Probe</th>
+              <th>What it measures</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono">sonda_pres</td>
+              <td>Uses <code>wp_presentation</code> + <code>wp_fifo_v1</code> to measure exact 1-vblank hit rate and presentation intervals under 1 ms / 3 ms simulated GPU load.</td>
+            </tr>
+            <tr>
+              <td class="mono">sonda_lat</td>
+              <td>Measures end-to-end commit-to-presentation latency in milliseconds for frame-callback clients.</td>
+            </tr>
+            <tr>
+              <td class="mono">sonda_dmabuf</td>
+              <td>Tests raw DMA-BUF modifier negotiation and cross-GPU EGLImage import (LINEAR vs tiled).</td>
+            </tr>
+            <tr>
+              <td class="mono">sonda_vk_dmabuf</td>
+              <td>Benchmarks Vulkan external memory DMA-BUF export/import throughput across PCIe/TB3.</td>
+            </tr>
+            <tr>
+              <td class="mono">sonda_scissor</td>
+              <td>Validates partial-damage scissor blit efficiency in Aquamarine's DRM renderer.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 10. TROUBLESHOOTING & QUIRKS -->
+    <section id="troubleshooting">
+      <h2><span class="sec-num">10</span> Troubleshooting &amp; Known Hardware Quirks</h2>
+      <p class="sec-intro">
+        Real-world issues encountered during development and their exact, verified fixes. Click any item to expand.
       </p>
-      <p>
-        <strong>Fix &amp; measured impact:</strong> On <code>stateCommit2</code>, compare <code>commitTimingTarget</code>
-        against the monitor's predicted <code>nextVblankDeadline</code>. If the target is already due for the upcoming vblank
-        (within +1 ms tolerance), apply the commit immediately without locking <code>LOCK_REASON_TIMER</code>. Future-targeted
-        commits (e.g. 24 fps video) remain locked as specified. On real hardware, this single change raised windowed NVIDIA
-        frame rates from <strong>85 FPS → 119.5 FPS</strong>.
+
+      <details class="faq" open>
+        <summary>Black screen or DRM flip timeouts at 4K@120Hz on NVIDIA HDMI 2.1</summary>
+        <div class="faq-body">
+          NVIDIA's open kernel driver may attempt 10-bit/12-bit deep color or fbdev handoff that destabilizes 4K@120Hz
+          HDMI 2.1 links over TB3. Add these kernel parameters in GRUB (<code>/etc/default/grub</code>) and regenerate:
+          <div class="code-wrap" style="margin-top:10px;">
+            <div class="code-head"><span>kernel cmdline</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
+<pre>nvidia_modeset.hdmi_deepcolor=0 nvidia_modeset.max_output_color_depth=8 nvidia_drm.fbdev=0</pre>
+          </div>
+        </div>
+      </details>
+
+      <details class="faq">
+        <summary>Thunderbolt 3 eGPU link drops or PCIe AER / DLP errors under load</summary>
+        <div class="faq-body">
+          Intel JHL7440 Titan Ridge docks running PCIe Gen3 over long or marginal TB3 links can accumulate replay timer
+          timeouts and AER errors. Locking the downstream bridge to <strong>PCIe Gen2</strong> via a systemd unit
+          (<code>egpu-guard.service</code>) yields <strong>0 AER/DLP errors</strong> while still providing ~1.5 GB/s —
+          more than 250× higher than our native workload's 3–6 MB/s requirement.
+        </div>
+      </details>
+
+      <details class="faq">
+        <summary>Electron / Chromium apps (VS Code, Claude Desktop) stutter or render on the wrong GPU</summary>
+        <div class="faq-body">
+          Chromium ignores <code>__EGL_VENDOR_LIBRARY_FILENAMES</code> when picking its GBM render node unless
+          <code>--render-node-override</code> is also passed. Always launch via <code>run-on-focused-gpu</code> or
+          pass <code>--render-node-override=/dev/dri/renderD129</code> (4090) / <code>renderD128</code> (AMD) matching
+          the active EGL vendor.
+        </div>
+      </details>
+
+      <details class="faq">
+        <summary>eGPU still shows ~300–500 MiB VRAM in <code>nvidia-smi</code> after switching to AI Mode</summary>
+        <div class="faq-body">
+          Check two things: (1) ensure the 4090 display output (<code>HDMI-A-3</code>) is actually disabled via
+          <code>hyprctl monitors</code> so Hyprland triggers <code>releaseUnusedDevices()</code>; (2) check
+          <code>nvidia-smi</code> for any leftover client apps (browsers, Electron, games) that were launched on the
+          4090 — Hyprland releases all compositor contexts immediately, but individual client processes hold their own
+          CUDA/GL contexts until closed.
+        </div>
+      </details>
+
+      <details class="faq">
+        <summary>A new build crashes on login — how does automatic rollback work?</summary>
+        <div class="faq-body">
+          <code>teste/sessao-multigpu.sh</code> tracks consecutive crashes under 30 seconds in
+          <code>~/.cache/hyprland-multigpu-crashes</code>:
+          <ul>
+            <li><strong>Crash 0:</strong> launches <code>prefix/bin/Hyprland-atual</code></li>
+            <li><strong>Crash 1:</strong> automatically falls back to <code>prefix/bin/Hyprland-anterior</code></li>
+            <li><strong>Crash 2+:</strong> falls back to stock <code>/usr/bin/Hyprland</code></li>
+          </ul>
+          Once a session stays up for ≥ 30 seconds, the counter resets to <code>0</code>. If a rolling Arch update bumps
+          a transitive SONAME (e.g. <code>libicu</code> / <code>libjxl</code>), the wrapper detects missing libs via
+          <code>ldd</code> and automatically injects <code>LD_LIBRARY_PATH=prefix/lib</code>.
+        </div>
+      </details>
+    </section>
+
+    <!-- 11. HIGH-IMPACT UPSTREAM IMPROVEMENTS -->
+    <section id="upstream">
+      <h2><span class="sec-num">11</span> High-Impact Improvements for Upstream Hyprland &amp; Aquamarine</h2>
+      <p class="sec-intro">
+        Ordered by smallest diff-to-impact ratio, these five self-contained technical improvements would deliver the
+        largest real-world gains to upstream <strong>Hyprland</strong> and <strong>Aquamarine</strong> users — including
+        single-GPU high-refresh systems, laptops with hybrid GPUs, and external GPU setups.
       </p>
-      <div class="pr-meta">Scope: src/protocols/CommitTiming.cpp, src/output/MonitorFrameScheduler.hpp</div>
+
+      <div class="pr-card" style="border-left-color: var(--green);">
+        <h4>1. <code>wp_commit_timing</code> Early-Release for Upcoming Vblank <span class="badge b-green">Highest ROI · ~40 lines</span></h4>
+        <p>
+          <strong>Root cause in upstream:</strong> Clients such as NVIDIA <code>egl-wayland2</code> and Mesa attach a
+          <code>wp_commit_timing</code> target of <code>last_present + period - 0.5 ms</code> immediately after presentation.
+          Upstream <code>CommitTiming.cpp</code> locks the surface state behind a wall-clock timer until <code>-0.5 ms</code>
+          before vblank. By the time the timer fires, the compositor's composition window has already passed, causing ~40% of
+          frames to miss the vblank and capping 120 Hz windowed apps at ~85 FPS.
+        </p>
+        <p>
+          <strong>Fix &amp; measured impact:</strong> On <code>stateCommit2</code>, compare <code>commitTimingTarget</code>
+          against the monitor's predicted <code>nextVblankDeadline</code>. If the target is already due for the upcoming vblank
+          (within +1 ms tolerance), apply the commit immediately without locking <code>LOCK_REASON_TIMER</code>. Future-targeted
+          commits (e.g. 24 fps video) remain locked as specified. On real hardware, this single change raised windowed NVIDIA
+          frame rates from <strong>85 FPS → 119.5 FPS</strong>.
+        </p>
+        <div class="pr-meta">Scope: src/protocols/CommitTiming.cpp, src/output/MonitorFrameScheduler.hpp</div>
+      </div>
+
+      <div class="pr-card" style="border-left-color: var(--cyan);">
+        <h4>2. Deadline-Based Late-Latch Compositing &amp; Vblank Phase Grid <span class="badge b-cyan">Halves Latency · ~160 lines</span></h4>
+        <p>
+          <strong>Root cause in upstream:</strong> Hyprland composes at the very start of each vblank interval (or on the
+          first incoming commit). Presentation-paced clients (<code>wp_fifo_v1</code> / NVIDIA EGL / Vulkan FIFO) begin rendering
+          only after presentation and deliver their commit 1–3 ms later — missing that cycle's composition whenever any other
+          window or animation is active (dropping to 0% 1-vblank / 60 FPS on a 120 Hz monitor). Furthermore, frame-callback
+          clients incur a full 2-vblank latency (~15.8 ms at 120 Hz).
+        </p>
+        <p>
+          <strong>Fix &amp; measured impact:</strong> Snap raw DRM flip timestamps onto a minimum-phase hardware vblank grid
+          (filtering +0.3–1.0 ms driver jitter), emit frame callbacks at vblank, and schedule composition at
+          <code>next_vblank - budget</code> using a 64-commit adaptive window with a 30-second self-protection circuit breaker
+          and automatic bypass for Direct Scanout, tearing, VRR, and cross-GPU frames. Latency dropped from
+          <strong>15.76 ms → 8.14 ms</strong>, and 3 ms FIFO clients with background animation jumped from
+          <strong>0% → 82% in 1 vblank</strong>.
+        </p>
+        <div class="pr-meta">Scope: src/output/Monitor.cpp, src/output/MonitorFrameScheduler.cpp</div>
+      </div>
+
+      <div class="pr-card" style="border-left-color: var(--amber);">
+        <h4>3. Aquamarine Native Per-GPU Composition, Secondary Direct Scanout &amp; HW Cursor <span class="badge b-amber">6 files · 71 KB</span></h4>
+        <p>
+          <strong>Root cause in upstream:</strong> Aquamarine forces all outputs to composite on the primary GPU and performs a
+          full-frame blit across the PCIe/Thunderbolt bus to every secondary-GPU display, saturating a 20 Gb/s link at 4K@120Hz
+          (~9 FPS) and blocking Direct Scanout and hardware cursors on secondary GPUs.
+        </p>
+        <p>
+          <strong>Fix &amp; measured impact:</strong> Add per-GPU native swapchains (<code>setNativeComposition</code>),
+          allow <code>directScanoutFB()</code> to import client buffers directly onto the owning secondary GPU's KMS plane,
+          enable hardware cursors via <code>dumbAllocator</code> fallback, make <code>CDRMBufferAttachment</code> backend-aware,
+          and skip redundant modesets on HDR/colorspace updates. Fullscreen 4K@120Hz on an eGPU jumped from
+          <strong>9 FPS → 119.88 FPS</strong> with hardware cursors active.
+        </p>
+        <div class="pr-meta">Scope: aquamarine (DRM.hpp, DRM.cpp, Renderer.hpp, Renderer.cpp, Atomic.cpp, Output.cpp)</div>
+      </div>
+
+      <div class="pr-card" style="border-left-color: var(--violet);">
+        <h4>4. Hyprland Per-GPU EGL Contexts, <code>linux-dmabuf</code> v6 &amp; Cross-GPU Zero-Copy <span class="badge b-violet">Full Multi-GPU</span></h4>
+        <p>
+          <strong>Root cause in upstream:</strong> Hyprland assumes a single renderer device (<code>main_device</code>),
+          forcing secondary-GPU clients into PRIME copies and keeping eGPUs permanently pinned in VRAM.
+        </p>
+        <p>
+          <strong>Fix &amp; measured impact:</strong> Independent <code>CGLDeviceContext</code> per GPU with automatic teardown
+          via <code>releaseUnusedDevices()</code> (<strong>0 MiB VRAM</strong> when idle) and <code>WP&lt;CGLDeviceContext&gt;</code>
+          guards on FBO/RBO destruction; <code>linux-dmabuf</code> v6 with per-monitor tranches and border hysteresis;
+          direct cross-GPU <code>LINEAR</code> import via <code>GL_TEXTURE_EXTERNAL_OES</code>; and 1 <code>CGLForeignTexture</code>
+          per surface+GPU with commit-time push (<code>retarget()</code> + <code>GLVulkanCopy</code>) and window-scoped damage.
+        </p>
+        <div class="pr-meta">Scope: src/render/OpenGL.cpp, src/render/gl/*, src/protocols/LinuxDMABUF.cpp, src/protocols/types/SurfaceState.cpp</div>
+      </div>
+
+      <div class="pr-card" style="border-left-color: var(--red);">
+        <h4>5. Shutdown &amp; Lifetime Safety Guards <span class="badge b-red">Zero-Risk Bugfix · ~15 lines</span></h4>
+        <p>
+          <strong>Root cause in upstream:</strong> During compositor teardown, <code>~CProtocolManager()</code> can destroy
+          <code>PROTO::presentation</code> before <code>~CMonitor() → ~COutputCommitCoordinator() → cancelPending()</code>
+          runs, causing a null dereference SIGSEGV. Separately, a lock-count underflow in <code>IHLBuffer::unlock()</code>
+          triggers a hard <code>ASSERT</code> aborting the entire session.
+        </p>
+        <p>
+          <strong>Fix:</strong> Guard <code>PROTO::presentation</code> and <code>m_monitor</code> inside
+          <code>cancelPending()</code>, and log + clamp <code>m_locks</code> to zero in <code>IHLBuffer::unlock()</code>.
+        </p>
+        <div class="pr-meta">Scope: src/output/OutputCommitCoordinator.cpp, src/protocols/types/Buffer.cpp</div>
+      </div>
+    </section>
+
+    <footer class="wiki-footer">
+      <span>Hyprland Multi-GPU Engineering Wiki · Tag <code>bom-20261206-1</code> · BSD-3-Clause</span>
+      <span><a href="https://github.com/CyberCastleLab/hyprland-multigpu" target="_blank" rel="noopener">GitHub Repository ↗</a></span>
+    </footer>
+  </main>
+
+  <!-- Right Sticky TOC -->
+  <aside class="toc">
+    <div class="toc-card">
+      <div class="toc-title">On This Page</div>
+      <div class="toc-links" id="tocLinks">
+        <a href="#why-breaks">Why Multi-GPU Breaks</a>
+        <a href="#hierarchy">6-Layer Hierarchy</a>
+        <a href="#paths">3 Frame Paths</a>
+        <a href="#pacing">8.33 ms Vblank Cycle</a>
+        <a href="#benchmarks">Hardware Benchmarks</a>
+        <a href="#hardware">Topology &amp; AI Mode</a>
+        <a href="#build">Build from Scratch</a>
+        <a href="#operations">Daily Ops &amp; Updates</a>
+        <a href="#flags">Flags &amp; Probes</a>
+        <a href="#troubleshooting">Troubleshooting</a>
+        <a href="#upstream">Upstream Improvements</a>
+      </div>
     </div>
 
-    <div class="pr-card" style="border-left-color: var(--cyan);">
-      <h4>2. Deadline-Based Late-Latch Compositing &amp; Vblank Phase Grid <span class="badge b-cyan">Halves Latency · ~160 lines</span></h4>
-      <p>
-        <strong>Root cause in upstream:</strong> Hyprland composes at the very start of each vblank interval (or on the
-        first incoming commit). Presentation-paced clients (<code>wp_fifo_v1</code> / NVIDIA EGL / Vulkan FIFO) begin rendering
-        only after presentation and deliver their commit 1–3 ms later — missing that cycle's composition whenever any other
-        window or animation is active (dropping to 0% 1-vblank / 60 FPS on a 120 Hz monitor). Furthermore, frame-callback
-        clients incur a full 2-vblank latency (~15.8 ms at 120 Hz).
-      </p>
-      <p>
-        <strong>Fix &amp; measured impact:</strong> Snap raw DRM flip timestamps onto a minimum-phase hardware vblank grid
-        (filtering +0.3–1.0 ms driver jitter), emit frame callbacks at vblank, and schedule composition at
-        <code>next_vblank - budget</code> using a 64-commit adaptive window with a 30-second self-protection circuit breaker
-        and automatic bypass for Direct Scanout, tearing, VRR, and cross-GPU frames. Latency dropped from
-        <strong>15.76 ms → 8.14 ms</strong>, and 3 ms FIFO clients with background animation jumped from
-        <strong>0% → 82% in 1 vblank</strong>.
-      </p>
-      <div class="pr-meta">Scope: src/output/Monitor.cpp, src/output/MonitorFrameScheduler.cpp</div>
+    <div class="toc-card">
+      <div class="toc-title">Reference Build</div>
+      <div class="toc-stat"><span>Hyprland</span><span>0.57.2</span></div>
+      <div class="toc-stat"><span>Aquamarine</span><span>0.16.0</span></div>
+      <div class="toc-stat"><span>4K120 FPS</span><span style="color:var(--green);">119.5</span></div>
+      <div class="toc-stat"><span>Latency</span><span style="color:var(--cyan);">8.14 ms</span></div>
+      <div class="toc-stat"><span>AI VRAM</span><span style="color:var(--violet);">0 MiB</span></div>
     </div>
 
-    <div class="pr-card" style="border-left-color: var(--amber);">
-      <h4>3. Aquamarine Native Per-GPU Composition, Secondary Direct Scanout &amp; HW Cursor <span class="badge b-amber">6 files · 71 KB</span></h4>
-      <p>
-        <strong>Root cause in upstream:</strong> Aquamarine forces all outputs to composite on the primary GPU and performs a
-        full-frame blit across the PCIe/Thunderbolt bus to every secondary-GPU display, saturating a 20 Gb/s link at 4K@120Hz
-        (~9 FPS) and blocking Direct Scanout and hardware cursors on secondary GPUs.
-      </p>
-      <p>
-        <strong>Fix &amp; measured impact:</strong> Add per-GPU native swapchains (<code>setNativeComposition</code>),
-        allow <code>directScanoutFB()</code> to import client buffers directly onto the owning secondary GPU's KMS plane,
-        enable hardware cursors via <code>dumbAllocator</code> fallback, make <code>CDRMBufferAttachment</code> backend-aware,
-        and skip redundant modesets on HDR/colorspace updates. Fullscreen 4K@120Hz on an eGPU jumped from
-        <strong>9 FPS → 119.88 FPS</strong> with hardware cursors active.
-      </p>
-      <div class="pr-meta">Scope: aquamarine (DRM.hpp, DRM.cpp, Renderer.hpp, Renderer.cpp, Atomic.cpp, Output.cpp)</div>
-    </div>
-
-    <div class="pr-card" style="border-left-color: var(--violet);">
-      <h4>4. Hyprland Per-GPU EGL Contexts, <code>linux-dmabuf</code> v6 &amp; Cross-GPU Zero-Copy <span class="badge b-violet">Full Multi-GPU</span></h4>
-      <p>
-        <strong>Root cause in upstream:</strong> Hyprland assumes a single renderer device (<code>main_device</code>),
-        forcing secondary-GPU clients into PRIME copies and keeping eGPUs permanently pinned in VRAM.
-      </p>
-      <p>
-        <strong>Fix &amp; measured impact:</strong> Independent <code>CGLDeviceContext</code> per GPU with automatic teardown
-        via <code>releaseUnusedDevices()</code> (<strong>0 MiB VRAM</strong> when idle) and <code>WP&lt;CGLDeviceContext&gt;</code>
-        guards on FBO/RBO destruction; <code>linux-dmabuf</code> v6 with per-monitor tranches and border hysteresis;
-        direct cross-GPU <code>LINEAR</code> import via <code>GL_TEXTURE_EXTERNAL_OES</code>; and 1 <code>CGLForeignTexture</code>
-        per surface+GPU with commit-time push (<code>retarget()</code> + <code>GLVulkanCopy</code>) and window-scoped damage.
-      </p>
-      <div class="pr-meta">Scope: src/render/OpenGL.cpp, src/render/gl/*, src/protocols/LinuxDMABUF.cpp, src/protocols/types/SurfaceState.cpp</div>
-    </div>
-
-    <div class="pr-card" style="border-left-color: var(--red);">
-      <h4>5. Shutdown &amp; Lifetime Safety Guards <span class="badge b-red">Zero-Risk Bugfix · ~15 lines</span></h4>
-      <p>
-        <strong>Root cause in upstream:</strong> During compositor teardown, <code>~CProtocolManager()</code> can destroy
-        <code>PROTO::presentation</code> before <code>~CMonitor() → ~COutputCommitCoordinator() → cancelPending()</code>
-        runs, causing a null dereference SIGSEGV. Separately, a lock-count underflow in <code>IHLBuffer::unlock()</code>
-        triggers a hard <code>ASSERT</code> aborting the entire session.
-      </p>
-      <p>
-        <strong>Fix:</strong> Guard <code>PROTO::presentation</code> and <code>m_monitor</code> inside
-        <code>cancelPending()</code>, and log + clamp <code>m_locks</code> to zero in <code>IHLBuffer::unlock()</code>.
-      </p>
-      <div class="pr-meta">Scope: src/output/OutputCommitCoordinator.cpp, src/protocols/types/Buffer.cpp</div>
-    </div>
-  </section>
-</main>
+    <button class="top-btn" onclick="window.scrollTo({top:0,behavior:'smooth'})">↑ Back to top</button>
+  </aside>
+</div>
 
 <script>
+// Theme persistence
+const savedTheme = localStorage.getItem('hypr-wiki-theme');
+if (savedTheme) document.documentElement.setAttribute('data-theme', savedTheme);
+function toggleTheme() {
+  const cur = document.documentElement.getAttribute('data-theme');
+  const next = cur === 'light' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', next);
+  localStorage.setItem('hypr-wiki-theme', next);
+}
+
+// Mobile sidebar drawer
+function toggleSidebar() {
+  document.getElementById('sidebar').classList.toggle('open');
+}
+document.querySelectorAll('#sideNav a').forEach(a => {
+  a.addEventListener('click', () => document.getElementById('sidebar').classList.remove('open'));
+});
+
+// Reading progress bar
+window.addEventListener('scroll', () => {
+  const h = document.documentElement;
+  const pct = (h.scrollTop / (h.scrollHeight - h.clientHeight || 1)) * 100;
+  document.getElementById('progressBar').style.width = Math.min(100, Math.max(0, pct)) + '%';
+}, { passive: true });
+
+// 6-Layer Interactive Hierarchy
 const LAYERS = {
   6: {
     title: "Layer 6 — Session Ops, Wrappers & Measurement Probes",
@@ -1086,7 +1886,7 @@ const LAYERS = {
     summary: "Maintains an independent EGL context per GPU (automatically destroying the eGPU context when unused so AI Mode stays at 0 MiB VRAM) and handles efficient cross-GPU transfers.",
     files: [
       "src/render/OpenGL.cpp & gl/GLDeviceContext.cpp — per-GPU contexts + releaseUnusedDevices()",
-      "src/render/gl/GLFramebuffer.cpp & GLRenderbuffer.cpp — WP<CGLDeviceContext> lifetime safety across Modo IA teardown/recreate",
+      "src/render/gl/GLFramebuffer.cpp & GLRenderbuffer.cpp — WP<CGLDeviceContext> lifetime safety across AI Mode teardown/recreate",
       "src/render/gl/GLTexture.cpp — GL_TEXTURE_EXTERNAL_OES fallback for direct cross-GPU LINEAR import",
       "src/render/gl/GLForeignTexture.cpp — 1 texture per surface+GPU, commit-time push, off-frame async harvest, window-scoped damage, 256 px staging pool",
       "src/render/gl/GLVulkanCopy.cpp — async Vulkan DMA 4090→AMD with 6-entry VkImage cache",
@@ -1135,10 +1935,10 @@ function selectLayer(num) {
   const d = LAYERS[num];
   document.getElementById('layerDetail').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-      <strong style="font-size:16px;color:#fff;">${d.title}</strong>
+      <strong style="font-size:15.5px;color:var(--heading);">${d.title}</strong>
       <span class="badge b-cyan">${d.badge}</span>
     </div>
-    <p style="font-size:13.5px;color:var(--text-dim);margin:10px 0 12px;">${d.summary}</p>
+    <p style="font-size:13.2px;color:var(--text-dim);margin:10px 0 12px;">${d.summary}</p>
     <div class="detail-box">
       <strong>Key components in this layer:</strong>
       <ul style="margin:6px 0 0;padding-left:18px;color:var(--text-dim);">
@@ -1161,6 +1961,7 @@ document.querySelectorAll('.layer-btn').forEach(btn => {
 });
 selectLayer(5);
 
+// Tabs
 document.querySelectorAll('.tab-btn').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -1170,23 +1971,85 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
   });
 });
 
+// Copy code
 function copyCode(btn) {
-  const text = btn.nextElementSibling.innerText;
-  navigator.clipboard.writeText(text).then(() => {
+  const pre = btn.closest('.code-wrap').querySelector('pre');
+  navigator.clipboard.writeText(pre.innerText).then(() => {
     const old = btn.innerText;
-    btn.innerText = 'Copied!';
+    btn.innerText = 'Copied ✓';
     setTimeout(() => btn.innerText = old, 1400);
   });
 }
 
-const links = document.querySelectorAll('aside a');
+// Live Flag Table Filter
+document.getElementById('flagFilter').addEventListener('input', e => {
+  const q = e.target.value.trim().toLowerCase();
+  document.querySelectorAll('#flagsTable tbody tr').forEach(tr => {
+    tr.style.display = tr.innerText.toLowerCase().includes(q) ? '' : 'none';
+  });
+});
+
+// Instant Wiki Search (with '/' shortcut)
+const searchInput = document.getElementById('wikiSearch');
+const searchResults = document.getElementById('searchResults');
+const sections = Array.from(document.querySelectorAll('main section[id]')).map(sec => ({
+  id: sec.id,
+  title: sec.querySelector('h2') ? sec.querySelector('h2').innerText.replace(/^\d+\s*/, '') : sec.id,
+  text: sec.innerText
+}));
+
+searchInput.addEventListener('input', () => {
+  const q = searchInput.value.trim().toLowerCase();
+  if (!q) {
+    searchResults.classList.remove('open');
+    searchResults.innerHTML = '';
+    return;
+  }
+  const hits = sections.filter(s => s.title.toLowerCase().includes(q) || s.text.toLowerCase().includes(q));
+  if (!hits.length) {
+    searchResults.innerHTML = `<div style="padding:10px 12px;font-size:12px;color:var(--text-muted);">No matching sections</div>`;
+  } else {
+    searchResults.innerHTML = hits.map(h => {
+      const idx = h.text.toLowerCase().indexOf(q);
+      const start = Math.max(0, idx - 32);
+      const snippet = (idx >= 0 ? '…' + h.text.slice(start, start + 92).replace(/\s+/g, ' ') + '…' : '');
+      return `<a class="search-item" href="#${h.id}" onclick="closeSearch()">
+        <div class="search-item-title">${h.title}</div>
+        <div class="search-item-snippet">${snippet}</div>
+      </a>`;
+    }).join('');
+  }
+  searchResults.classList.add('open');
+});
+
+function closeSearch() {
+  searchResults.classList.remove('open');
+  searchInput.value = '';
+  document.getElementById('sidebar').classList.remove('open');
+}
+
+document.addEventListener('keydown', e => {
+  if ((e.key === '/' || (e.ctrlKey && e.key.toLowerCase() === 'k')) && document.activeElement !== searchInput) {
+    e.preventDefault();
+    searchInput.focus();
+  } else if (e.key === 'Escape') {
+    closeSearch();
+    searchInput.blur();
+  }
+});
+
+// Dual Scroll-Spy (Left Sidebar + Right TOC)
+const sideLinks = document.querySelectorAll('#sideNav a');
+const tocLinks = document.querySelectorAll('#tocLinks a');
 const observer = new IntersectionObserver(entries => {
   entries.forEach(e => {
     if (e.isIntersecting) {
-      links.forEach(l => l.classList.toggle('active', l.getAttribute('href') === '#' + e.target.id));
+      const href = '#' + e.target.id;
+      sideLinks.forEach(l => l.classList.toggle('active', l.getAttribute('href') === href));
+      tocLinks.forEach(l => l.classList.toggle('active', l.getAttribute('href') === href));
     }
   });
-}, { rootMargin: '-20% 0px -70% 0px' });
+}, { rootMargin: '-18% 0px -70% 0px' });
 document.querySelectorAll('section[id]').forEach(s => observer.observe(s));
 </script>
 </body>
