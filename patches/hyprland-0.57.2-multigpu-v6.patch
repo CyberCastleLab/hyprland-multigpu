@@ -5542,6 +5542,90 @@ index b95ab27..dca3fe3 100644
  
      // fifo
      bool barrierSet            = false;
+diff --git a/src/protocols/types/SurfaceStateQueue.cpp b/src/protocols/types/SurfaceStateQueue.cpp
+index efb3e98..554d91c 100644
+--- a/src/protocols/types/SurfaceStateQueue.cpp
++++ b/src/protocols/types/SurfaceStateQueue.cpp
+@@ -6,12 +6,15 @@
+ CSurfaceStateQueue::CSurfaceStateQueue(WP<CWLSurfaceResource> surf) : m_surface(std::move(surf)) {}
+ 
+ void CSurfaceStateQueue::clear() {
+-    for (const auto& state : m_queue) {
++    auto queue = std::move(m_queue);
++    m_queue.clear();
++
++    for (const auto& state : queue) {
++        if (!state)
++            continue;
+         state->cancelFenceWaiter();
+         PROTO::presentation->discardFeedbacks(state->presentationFeedbacks);
+     }
+-
+-    m_queue.clear();
+ }
+ 
+ WP<SSurfaceState> CSurfaceStateQueue::enqueue(UP<SSurfaceState>&& state) {
+@@ -91,21 +94,46 @@ auto CSurfaceStateQueue::find(const WP<SSurfaceState>& state) -> std::deque<UP<S
+ }
+ 
+ void CSurfaceStateQueue::tryProcess() {
++    if (m_processing)
++        return;
++
++    const auto SURF = m_surface.lock();
++    if (!SURF)
++        return;
++
++    m_processing = true;
++    struct SScopeGuard {
++        bool& flag;
++        ~SScopeGuard() {
++            flag = false;
++        }
++    } guard{m_processing};
++
+     while (!m_queue.empty()) {
+         auto& front = m_queue.front();
+ 
++        if (!front) {
++            m_queue.pop_front();
++            continue;
++        }
++
+         if (front->isLocked())
+             break;
+ 
+         auto next = std::next(m_queue.begin());
+-        if (next != m_queue.end() && !(*next)->isLocked()) {
++        if (next != m_queue.end() && *next && !(*next)->isLocked()) {
+             front->mergeFrom(**next);
+             (*next)->cancelFenceWaiter();
+             m_queue.erase(next);
+             continue;
+         }
+ 
+-        m_surface->commitState(*front);
++        // Pop before commitState(): commit listeners (e.g. tearing renderMonitor ->
++        // attemptDirectScanout / modeset present -> fifo/commit-timing unlock) can
++        // re-enter tryProcess() or clear m_queue, which would otherwise pop_front()
++        // on an empty std::deque and corrupt it.
++        UP<SSurfaceState> state = std::move(front);
+         m_queue.pop_front();
++        SURF->commitState(*state);
+     }
+ }
+diff --git a/src/protocols/types/SurfaceStateQueue.hpp b/src/protocols/types/SurfaceStateQueue.hpp
+index 9f78b1e..e5cbccf 100644
+--- a/src/protocols/types/SurfaceStateQueue.hpp
++++ b/src/protocols/types/SurfaceStateQueue.hpp
+@@ -23,6 +23,7 @@ class CSurfaceStateQueue {
+   private:
+     std::deque<UP<SSurfaceState>>                    m_queue;
+     WP<CWLSurfaceResource>                           m_surface;
++    bool                                             m_processing = false;
+ 
+     typename std::deque<UP<SSurfaceState>>::iterator find(const WP<SSurfaceState>& state);
+ };
 diff --git a/src/render/Context.cpp b/src/render/Context.cpp
 index abac0fe..b10c552 100644
 --- a/src/render/Context.cpp
