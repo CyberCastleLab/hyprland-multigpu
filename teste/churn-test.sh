@@ -54,10 +54,16 @@ for ((r = 1; r <= ROUNDS; r++)); do
         VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json \
         vkcube --wsi wayland --present_mode 2 >/dev/null 2>&1 &
     p2=$!; pids+=("$p2")
-    sleep 0.65
+    sleep 0.45
 
-    kill "$p1" "$p2" 2>/dev/null || true
-    wait "$p1" "$p2" 2>/dev/null || true
+    # Exercita import de dmabuf AB4H (RGBA16F) do mpv Vulkan + resize de tiling na 4090
+    MPV_TARGET_GPU=nvidia ~/.local/bin/mpv --no-audio --hwdec=no \
+        "av://lavfi:testsrc2=size=1920x1080:rate=30" >/dev/null 2>&1 &
+    p3=$!; pids+=("$p3")
+    sleep 0.90
+
+    kill "$p1" "$p2" "$p3" 2>/dev/null || true
+    wait "$p1" "$p2" "$p3" 2>/dev/null || true
     pids=()
     sleep 0.25
 done

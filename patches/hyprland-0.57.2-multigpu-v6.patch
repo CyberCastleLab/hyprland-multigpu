@@ -1112,7 +1112,7 @@ index c37e48c..d86508b 100644
        private:
          void                updateMatrix();
 diff --git a/src/output/MonitorFrameScheduler.cpp b/src/output/MonitorFrameScheduler.cpp
-index 7c76e17..3443c3e 100644
+index 7c76e17..86b0ec9 100644
 --- a/src/output/MonitorFrameScheduler.cpp
 +++ b/src/output/MonitorFrameScheduler.cpp
 @@ -1,15 +1,263 @@
@@ -1577,7 +1577,7 @@ index 7c76e17..3443c3e 100644
  }
  
  void CMonitorFrameScheduler::onFrame() {
-@@ -87,6 +486,115 @@ void CMonitorFrameScheduler::onFrame() {
+@@ -87,6 +486,117 @@ void CMonitorFrameScheduler::onFrame() {
      if (!PMONITOR || !canRender())
          return;
  
@@ -1649,11 +1649,13 @@ index 7c76e17..3443c3e 100644
 +    const auto     pendingTarget = m_pendingLatchTarget;
 +    m_pendingLatchTarget         = {};
 +
-+    const auto              tFrame0  = std::chrono::steady_clock::now();
++    const auto    tFrame0 = std::chrono::steady_clock::now();
++    const int64_t idleMs = (m_lastPresent != std::chrono::steady_clock::time_point{}) ? std::chrono::duration_cast<std::chrono::milliseconds>(tFrame0 - m_lastPresent).count() : -1;
 +    const std::string       stallTag = "Frame:" + PMONITOR->m_name;
 +    PerGpuProf::CStallGuard stall(stallTag.c_str());
-+    auto                    selfGuard   = m_self;
-+    auto                    finishFrame = [&]() {
++    stall.detail     = [idleMs] { return std::format("idle={}ms", idleMs); };
++    auto selfGuard   = m_self;
++    auto finishFrame = [&]() {
 +        if (!selfGuard)
 +            return;
 +        const auto     dtUs            = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - tFrame0).count();
@@ -1693,7 +1695,7 @@ index 7c76e17..3443c3e 100644
      PMONITOR->recheckSolitary();
  
      PMONITOR->m_tearingState.busy = false;
-@@ -104,6 +612,16 @@ void CMonitorFrameScheduler::onFrame() {
+@@ -104,6 +614,16 @@ void CMonitorFrameScheduler::onFrame() {
          PMONITOR->m_lastPresentationTimer.reset();
  
          g_pHyprRenderer->renderMonitor(PMONITOR);
@@ -1710,7 +1712,7 @@ index 7c76e17..3443c3e 100644
          return;
      }
  
-@@ -120,24 +638,44 @@ void CMonitorFrameScheduler::onFrame() {
+@@ -120,24 +640,44 @@ void CMonitorFrameScheduler::onFrame() {
      // FIXME: this is horrible. "renderMonitor" should not be able to do that.
      auto self = m_self;
  
@@ -6695,7 +6697,7 @@ index ac00f5b..c3f3976 100644
          friend class CHyprOpenGLImpl;
      };
 diff --git a/src/render/OpenGL.cpp b/src/render/OpenGL.cpp
-index cb2801c..0268eff 100644
+index cb2801c..e0d8184 100644
 --- a/src/render/OpenGL.cpp
 +++ b/src/render/OpenGL.cpp
 @@ -8,6 +8,8 @@
@@ -7015,7 +7017,7 @@ index cb2801c..0268eff 100644
      RASSERT(eglMakeCurrent(m_eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT), "Couldn't unset current EGL!");
  
      static auto addLastPressToHistory = [this](const Vector2D& pos, bool killing, bool touch) {
-@@ -454,251 +257,477 @@ CHyprOpenGLImpl::CHyprOpenGLImpl() : m_drmFD(g_pCompositor->m_drmRenderNode.fd >
+@@ -454,251 +257,478 @@ CHyprOpenGLImpl::CHyprOpenGLImpl() : m_drmFD(g_pCompositor->m_drmRenderNode.fd >
          addLastPressToHistory(TOUCH_COORDS, g_pInputManager->getClickMode() == CLICKMODE_KILL, true);
      });
  
@@ -7314,13 +7316,14 @@ index cb2801c..0268eff 100644
 +}
 +
 +bool CHyprOpenGLImpl::makeDeviceCurrent(dev_t device) {
-+    const bool        profOn = PerGpuProf::state().isEnabled();
-+    const uint64_t    profT0 = profOn ? PerGpuProf::nowUs() : 0;
-+    const CScopeGuard profGuard([profOn, profT0] {
++    PerGpuProf::CStallGuard stall("makeDeviceCurrent");
++    const bool              profOn = PerGpuProf::state().isEnabled();
++    const uint64_t          profT0 = profOn ? PerGpuProf::nowUs() : 0;
++    const CScopeGuard       profGuard([profOn, profT0] {
 +        if (profOn)
 +            PerGpuProf::state().ctxSwitch.add(PerGpuProf::nowUs() - profT0);
 +    });
-+    const auto        ID = canonicalDeviceID(device);
++    const auto              ID = canonicalDeviceID(device);
 +    if (const auto TARGET = findDevice(ID); TARGET) {
 +        if (ID != 0 && TARGET->isContextLost()) {
 +            handleSecondaryDeviceReset(ID, "EGL_CONTEXT_LOST");
@@ -7671,7 +7674,7 @@ index cb2801c..0268eff 100644
  
      TRACY_GPU_ZONE("RenderBeginSimple");
  
-@@ -706,8 +735,7 @@ void CHyprOpenGLImpl::beginSimple(CRenderContext& ctx, PHLMONITOR pMonitor, cons
+@@ -706,8 +736,7 @@ void CHyprOpenGLImpl::beginSimple(CRenderContext& ctx, PHLMONITOR pMonitor, cons
  
      setViewport(0, 0, FBO->m_size.x, FBO->m_size.y);
  
@@ -7681,7 +7684,7 @@ index cb2801c..0268eff 100644
  
      ctx.m_data.transformDamage = false;
      ctx.m_data.damage.set(damage);
-@@ -720,38 +748,29 @@ void CHyprOpenGLImpl::beginSimple(CRenderContext& ctx, PHLMONITOR pMonitor, cons
+@@ -720,38 +749,29 @@ void CHyprOpenGLImpl::beginSimple(CRenderContext& ctx, PHLMONITOR pMonitor, cons
  
      ctx.m_data.mainFB = ctx.m_data.currentFB;
      ctx.m_data.outFB  = FBO;
@@ -7727,7 +7730,7 @@ index cb2801c..0268eff 100644
  
      ctx.m_data.transformDamage = false;
      ctx.m_data.damage.set(damage_);
-@@ -763,7 +782,8 @@ bool CHyprOpenGLImpl::begin(CRenderContext& ctx, PHLMONITOR pMonitor, const CReg
+@@ -763,7 +783,8 @@ bool CHyprOpenGLImpl::begin(CRenderContext& ctx, PHLMONITOR pMonitor, const CReg
          g_pHyprRenderer->m_reloadScreenShader = false;
          static auto PSHADER                   = CConfigValue<std::string>("decoration:screen_shader");
          applyScreenShader(*PSHADER);
@@ -7737,7 +7740,7 @@ index cb2801c..0268eff 100644
  
      const auto workBuffer = g_pHyprRenderer->getWorkBuffer(ctx);
      if (!workBuffer)
-@@ -839,12 +859,12 @@ void CHyprOpenGLImpl::end(CRenderContext& ctx) {
+@@ -839,12 +860,12 @@ void CHyprOpenGLImpl::end(CRenderContext& ctx) {
  
              blend(false);
  
@@ -7755,7 +7758,7 @@ index cb2801c..0268eff 100644
              std::array<NColorManagement::PImageDescription, 2> savedDescriptions;
              size_t                                             postProcessCount = 0;
              bool                                               finalCMComplete  = false;
-@@ -986,39 +1006,78 @@ const std::array<std::string, SH_FRAG_LAST> FRAG_SHADERS = {
+@@ -986,39 +1007,78 @@ const std::array<std::string, SH_FRAG_LAST> FRAG_SHADERS = {
  };
  
  bool CHyprOpenGLImpl::initShaders(const std::string& path) {
@@ -7842,7 +7845,7 @@ index cb2801c..0268eff 100644
  
      if (path.empty() || path == STRVAL_EMPTY)
          return;
-@@ -1027,39 +1086,47 @@ void CHyprOpenGLImpl::applyScreenShader(const std::string& path) {
+@@ -1027,39 +1087,47 @@ void CHyprOpenGLImpl::applyScreenShader(const std::string& path) {
  
      std::error_code ec;
      if (!std::filesystem::is_regular_file(absPath, ec)) {
@@ -7902,7 +7905,7 @@ index cb2801c..0268eff 100644
              return;
  
          // The screen shader uses the uniform
-@@ -1092,11 +1159,11 @@ void CHyprOpenGLImpl::blend(bool enabled) {
+@@ -1092,11 +1160,11 @@ void CHyprOpenGLImpl::blend(bool enabled) {
      } else
          setCapStatus(GL_BLEND, false);
  
@@ -7916,7 +7919,7 @@ index cb2801c..0268eff 100644
  }
  
  void CHyprOpenGLImpl::disableScissor() {
-@@ -1107,28 +1174,18 @@ void CHyprOpenGLImpl::scissor(CRenderContext& ctx, const CBox& originalBox, bool
+@@ -1107,28 +1175,18 @@ void CHyprOpenGLImpl::scissor(CRenderContext& ctx, const CBox& originalBox, bool
      auto& m_renderData = ctx.m_data;
      RASSERT(m_renderData.pMonitor, "Tried to scissor without begin()!");
  
@@ -7948,7 +7951,7 @@ index cb2801c..0268eff 100644
      setCapStatus(GL_SCISSOR_TEST, true);
  }
  
-@@ -1356,8 +1413,9 @@ WP<CShader> CHyprOpenGLImpl::renderScreenShaderInternal(CRenderContext& ctx) {
+@@ -1356,8 +1414,9 @@ WP<CShader> CHyprOpenGLImpl::renderScreenShaderInternal(CRenderContext& ctx) {
  
      auto&             m_renderData = ctx.m_data;
  
@@ -7960,7 +7963,7 @@ index cb2801c..0268eff 100644
  
      shader = useShader(shader);
  
-@@ -1899,6 +1957,8 @@ void CHyprOpenGLImpl::renderTextureWithBlurInternal(CRenderContext& ctx, SP<ITex
+@@ -1899,6 +1958,8 @@ void CHyprOpenGLImpl::renderTextureWithBlurInternal(CRenderContext& ctx, SP<ITex
              glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
  
              glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -7969,7 +7972,7 @@ index cb2801c..0268eff 100644
  
              renderTexture(ctx, tex, box,
                            STextureRenderData{
-@@ -1919,6 +1979,8 @@ void CHyprOpenGLImpl::renderTextureWithBlurInternal(CRenderContext& ctx, SP<ITex
+@@ -1919,6 +1980,8 @@ void CHyprOpenGLImpl::renderTextureWithBlurInternal(CRenderContext& ctx, SP<ITex
                            }); // discard opaque and alpha < discardOpacity
  
              glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -7978,7 +7981,7 @@ index cb2801c..0268eff 100644
  
              glStencilFunc(GL_EQUAL, 1, 0xFF);
              glStencilMask(0x00);
-@@ -2057,7 +2119,7 @@ void CHyprOpenGLImpl::renderBorder(CRenderContext& ctx, const CBox& box, const C
+@@ -2057,7 +2120,7 @@ void CHyprOpenGLImpl::renderBorder(CRenderContext& ctx, const CBox& box, const C
  
      const auto& glMatrix = g_pHyprRenderer->projectBoxToTarget(ctx, newBox);
  
@@ -7987,7 +7990,7 @@ index cb2801c..0268eff 100644
      blend(true);
  
      WP<CShader> shader;
-@@ -2140,7 +2202,7 @@ void CHyprOpenGLImpl::renderBorder(CRenderContext& ctx, const CBox& box, const C
+@@ -2140,7 +2203,7 @@ void CHyprOpenGLImpl::renderBorder(CRenderContext& ctx, const CBox& box, const C
  
      const auto& glMatrix = g_pHyprRenderer->projectBoxToTarget(ctx, newBox);
  
@@ -7996,7 +7999,7 @@ index cb2801c..0268eff 100644
      blend(true);
  
      WP<CShader> shader;
-@@ -2416,12 +2478,8 @@ bool CHyprOpenGLImpl::saveBufferForMirror(CRenderContext& ctx, const CBox& box)
+@@ -2416,12 +2479,8 @@ bool CHyprOpenGLImpl::saveBufferForMirror(CRenderContext& ctx, const CBox& box)
  }
  
  WP<CShader> CHyprOpenGLImpl::useShader(WP<CShader> prog) {
@@ -8011,7 +8014,7 @@ index cb2801c..0268eff 100644
      return prog;
  }
  
-@@ -2431,10 +2489,23 @@ void CHyprOpenGLImpl::destroyMonitorResources(PHLMONITORREF pMonitor) {
+@@ -2431,10 +2490,23 @@ void CHyprOpenGLImpl::destroyMonitorResources(PHLMONITORREF pMonitor) {
      if (!g_pHyprOpenGL)
          return;
  
@@ -8039,7 +8042,7 @@ index cb2801c..0268eff 100644
      }
  
      if (pMonitor)
-@@ -2447,143 +2518,86 @@ void CHyprOpenGLImpl::renderOffToMain(CRenderContext& ctx, SP<IFramebuffer> off)
+@@ -2447,143 +2519,86 @@ void CHyprOpenGLImpl::renderOffToMain(CRenderContext& ctx, SP<IFramebuffer> off)
  }
  
  void CHyprOpenGLImpl::setViewport(GLint x, GLint y, GLsizei width, GLsizei height) {
@@ -8222,7 +8225,7 @@ index cb2801c..0268eff 100644
  }
  
  WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, ShaderFeatureFlags features, eTransferFunction sourceTF, eTransferFunction targetTF) {
-@@ -2591,20 +2605,31 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, Shad
+@@ -2591,20 +2606,31 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, Shad
  }
  
  WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, const SShaderVariant& variant) {
@@ -8256,7 +8259,7 @@ index cb2801c..0268eff 100644
          return it->second;
      }
  
-@@ -2612,8 +2637,268 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, cons
+@@ -2612,8 +2638,268 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, cons
      return it->second;
  }
  
@@ -8526,7 +8529,7 @@ index cb2801c..0268eff 100644
  }
  
  void SRenderModifData::applyToBox(CBox& box) {
-@@ -2678,9 +2963,17 @@ float SRenderModifData::combinedScale() {
+@@ -2678,9 +2964,17 @@ float SRenderModifData::combinedScale() {
  }
  
  UP<CEGLSync> CEGLSync::create() {
@@ -8546,7 +8549,7 @@ index cb2801c..0268eff 100644
  
      if UNLIKELY (sync == EGL_NO_SYNC_KHR) {
          LOG(Log::ERR, "eglCreateSyncKHR failed");
-@@ -2689,22 +2982,25 @@ UP<CEGLSync> CEGLSync::create() {
+@@ -2689,22 +2983,25 @@ UP<CEGLSync> CEGLSync::create() {
  
      // we need to flush otherwise we might not get a valid fd
      glFlush();
@@ -8577,7 +8580,7 @@ index cb2801c..0268eff 100644
  
      return eglSync;
  }
-@@ -2713,7 +3009,11 @@ CEGLSync::~CEGLSync() {
+@@ -2713,7 +3010,11 @@ CEGLSync::~CEGLSync() {
      if UNLIKELY (m_sync == EGL_NO_SYNC_KHR)
          return;
  
@@ -9933,11 +9936,12 @@ index 6b2afb1..6947a66 100644
  };
 diff --git a/src/render/gl/GLDeviceContext.cpp b/src/render/gl/GLDeviceContext.cpp
 new file mode 100644
-index 0000000..c0666b9
+index 0000000..0d99764
 --- /dev/null
 +++ b/src/render/gl/GLDeviceContext.cpp
-@@ -0,0 +1,820 @@
+@@ -0,0 +1,825 @@
 +#include "GLDeviceContext.hpp"
++#include "../PerGpuProf.hpp"
 +#include "../OpenGL.hpp"
 +#include "../../config/ConfigValue.hpp"
 +#include "../../helpers/Drm.hpp"
@@ -10498,7 +10502,11 @@ index 0000000..c0666b9
 +
 +    RASSERT(idx <= attribs.size(), "createEglImage: attribs array out of bounds.");
 +
-+    EGLImageKHR image = m_procs->eglCreateImageKHR(m_eglDisplay, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attribs.data());
++    EGLImageKHR image = EGL_NO_IMAGE_KHR;
++    {
++        PerGpuProf::CStallGuard stall("eglCreateImageKHR");
++        image = m_procs->eglCreateImageKHR(m_eglDisplay, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attribs.data());
++    }
 +    if (image == EGL_NO_IMAGE_KHR) {
 +        LOG(Log::ERR, "EGL: EGLCreateImageKHR failed: {}", eglGetError());
 +        return EGL_NO_IMAGE_KHR;
@@ -13406,13 +13414,14 @@ index 4e60431..4c06dec 100644
      };
  }
 diff --git a/src/render/gl/GLTexture.cpp b/src/render/gl/GLTexture.cpp
-index 41a95f9..a879ac3 100644
+index 41a95f9..44ff7da 100644
 --- a/src/render/gl/GLTexture.cpp
 +++ b/src/render/gl/GLTexture.cpp
-@@ -1,14 +1,160 @@
+@@ -1,14 +1,161 @@
  #include "GLTexture.hpp"
 +#include "GLDeviceContext.hpp"
 +#include "../OpenGL.hpp"
++#include "../PerGpuProf.hpp"
  #include "../Renderer.hpp"
  #include "../../Compositor.hpp"
  #include "../../helpers/Format.hpp"
@@ -13570,7 +13579,7 @@ index 41a95f9..a879ac3 100644
  CGLTexture::CGLTexture(bool opaque) {
      m_opaque = opaque;
  }
-@@ -17,14 +163,33 @@ CGLTexture::~CGLTexture() {
+@@ -17,14 +164,33 @@ CGLTexture::~CGLTexture() {
      if (!g_pCompositor || g_pCompositor->m_isShuttingDown || !g_pHyprRenderer || !g_pHyprOpenGL)
          return;
  
@@ -13606,7 +13615,7 @@ index 41a95f9..a879ac3 100644
      m_eglImage = nullptr;
      m_cachedStates.fill(std::nullopt);
  }
-@@ -41,7 +206,7 @@ CGLTexture::CGLTexture(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, con
+@@ -41,7 +207,7 @@ CGLTexture::CGLTexture(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, con
      m_size          = size_;
      m_isSynchronous = true;
      m_target        = GL_TEXTURE_2D;
@@ -13615,7 +13624,7 @@ index 41a95f9..a879ac3 100644
      bind();
      setTexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
      setTexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-@@ -90,8 +255,50 @@ CGLTexture::CGLTexture(const Aquamarine::SDMABUFAttrs& attrs, void* image, bool
+@@ -90,8 +256,56 @@ CGLTexture::CGLTexture(const Aquamarine::SDMABUFAttrs& attrs, void* image, bool
      bind();
      setTexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
      setTexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -13623,7 +13632,10 @@ index 41a95f9..a879ac3 100644
 +    while (glGetError() != GL_NO_ERROR) {
 +        ;
 +    }
-+    g_pHyprOpenGL->m_proc.glEGLImageTargetTexture2DOES(m_target, image);
++    {
++        PerGpuProf::CStallGuard stall("glEGLImageTargetTex2D");
++        g_pHyprOpenGL->m_proc.glEGLImageTargetTexture2DOES(m_target, image);
++    }
 +    const GLenum ERR = glGetError();
      unbind();
 +
@@ -13647,7 +13659,10 @@ index 41a95f9..a879ac3 100644
 +            while (glGetError() != GL_NO_ERROR) {
 +                ;
 +            }
-+            g_pHyprOpenGL->m_proc.glEGLImageTargetTexture2DOES(m_target, image);
++            {
++                PerGpuProf::CStallGuard stall("glEGLImageTargetTex2D");
++                g_pHyprOpenGL->m_proc.glEGLImageTargetTexture2DOES(m_target, image);
++            }
 +            const GLenum EXT_ERR = glGetError();
 +            unbind();
 +            if (EXT_ERR == GL_NO_ERROR) {
@@ -13667,7 +13682,7 @@ index 41a95f9..a879ac3 100644
  }
  
  CGLTexture::CGLTexture(std::span<const float> lut3D, size_t N) : ITexture(lut3D, N), m_target(GL_TEXTURE_3D) {
-@@ -124,7 +331,9 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
+@@ -124,7 +338,9 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
      if (damage.empty())
          return;
  
@@ -13678,7 +13693,7 @@ index 41a95f9..a879ac3 100644
  
      const auto format = getPixelFormatFromDRM(drmFormat);
      ASSERT(format);
-@@ -141,24 +350,43 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
+@@ -141,24 +357,43 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
          alignmentChanged = true;
      }
  
@@ -13690,8 +13705,7 @@ index 41a95f9..a879ac3 100644
 +    const auto    rowPixels   = sc<GLint>(stride / format->bytesPerBlock);
 +    const bool    tightStride = (stride == sc<uint32_t>(m_size.x) * format->bytesPerBlock);
 +    bool          storeDirty  = false;
- 
--    damage.copy().intersect(CBox{{}, m_size}).forEachRect([&format, &pixels](const auto& rect) {
++
 +    CLAMPED.forEachRect([&](const auto& rect) {
 +        const int w = rect.x2 - rect.x1;
 +        const int h = rect.y2 - rect.y1;
@@ -13702,7 +13716,8 @@ index 41a95f9..a879ac3 100644
 +            GLCALL(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, rect.y1, w, h, format->glFormat, format->glType, pixels + sc<size_t>(rect.y1) * stride));
 +            return;
 +        }
-+
+ 
+-    damage.copy().intersect(CBox{{}, m_size}).forEachRect([&format, &pixels](const auto& rect) {
 +        if (!storeDirty) {
 +            GLCALL(glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, rowPixels));
 +            storeDirty = true;
@@ -13732,7 +13747,7 @@ index 41a95f9..a879ac3 100644
      unbind();
  
      if (m_keepDataCopy) {
-@@ -167,11 +395,56 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
+@@ -167,11 +402,56 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
      }
  }
  
@@ -13792,7 +13807,7 @@ index 41a95f9..a879ac3 100644
  }
  
  void CGLTexture::bind() {
-@@ -190,6 +463,642 @@ bool CGLTexture::isDMA() {
+@@ -190,6 +470,642 @@ bool CGLTexture::isDMA() {
      return m_eglImage;
  }
  
