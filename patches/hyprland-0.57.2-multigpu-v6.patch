@@ -472,7 +472,7 @@ index fc202e0..965d97a 100644
          LOG(Log::WARN, "ProtocolManager: Not binding linux-dmabuf and MesaDRM: DMABUF not available");
  }
 diff --git a/src/managers/eventLoop/EventLoopManager.cpp b/src/managers/eventLoop/EventLoopManager.cpp
-index c79d3aa..c1a733c 100644
+index c79d3aa..5a92f29 100644
 --- a/src/managers/eventLoop/EventLoopManager.cpp
 +++ b/src/managers/eventLoop/EventLoopManager.cpp
 @@ -1,3 +1,4 @@
@@ -510,6 +510,92 @@ index c79d3aa..c1a733c 100644
      return 0;
  }
  
+@@ -142,8 +156,13 @@ void CEventLoopManager::enterLoop() {
+ void CEventLoopManager::onTimerFire() {
+     const auto CPY = m_timers.timers;
+     for (auto const& t : CPY) {
+-        if (t.strongRef() > 2 /* if it's 2, it was lost. Don't call it. */ && t->passed() && !t->cancelled())
++        if (t.strongRef() > 2 /* if it's 2, it was lost. Don't call it. */ && t->passed() && !t->cancelled()) {
++            const uint64_t t0 = PerGpuProf::nowUs();
+             t->call(t);
++            const uint64_t dt = PerGpuProf::nowUs() - t0;
++            if UNLIKELY (dt >= 8000)
++                PerGpuProf::logStall("eventLoop:timer", dt, [&] { return t->debugName(); });
++        }
+     }
+ 
+     scheduleRecalc();
+diff --git a/src/managers/eventLoop/EventLoopTimer.cpp b/src/managers/eventLoop/EventLoopTimer.cpp
+index fa86c86..7203d03 100644
+--- a/src/managers/eventLoop/EventLoopTimer.cpp
++++ b/src/managers/eventLoop/EventLoopTimer.cpp
+@@ -1,4 +1,7 @@
+ #include "EventLoopTimer.hpp"
++#include <cstdlib>
++#include <cxxabi.h>
++#include <dlfcn.h>
+ #include <limits>
+ #include "EventLoopManager.hpp"
+ #include "../../helpers/time/Time.hpp"
+@@ -53,3 +56,36 @@ float CEventLoopTimer::leftUs() {
+ bool CEventLoopTimer::armed() {
+     return m_expires.has_value();
+ }
++
++std::string CEventLoopTimer::debugName() const {
++    if (!m_cb)
++        return "null";
++
++    std::string name;
++    using FnPtr = void (*)(SP<CEventLoopTimer>, void*);
++    if (auto* const* fn = m_cb.target<FnPtr>(); fn && *fn) {
++        Dl_info info{};
++        if (dladdr(reinterpret_cast<const void*>(*fn), &info) && info.dli_sname) {
++            int   status    = 0;
++            char* demangled = abi::__cxa_demangle(info.dli_sname, nullptr, nullptr, &status);
++            name            = (status == 0 && demangled) ? demangled : info.dli_sname;
++            std::free(demangled);
++        }
++    }
++
++    if (name.empty()) {
++        int   status    = 0;
++        char* demangled = abi::__cxa_demangle(m_cb.target_type().name(), nullptr, nullptr, &status);
++        name            = (status == 0 && demangled) ? demangled : m_cb.target_type().name();
++        std::free(demangled);
++    }
++
++    // PerGpuProf::logStall requires no ':' inside detail (parsers split on the last ':').
++    for (char& c : name) {
++        if (c == ':')
++            c = '.';
++    }
++    if (name.size() > 96)
++        name.resize(96);
++    return name;
++}
+diff --git a/src/managers/eventLoop/EventLoopTimer.hpp b/src/managers/eventLoop/EventLoopTimer.hpp
+index d093cd6..11f25d1 100644
+--- a/src/managers/eventLoop/EventLoopTimer.hpp
++++ b/src/managers/eventLoop/EventLoopTimer.hpp
+@@ -3,6 +3,7 @@
+ #include <chrono>
+ #include <functional>
+ #include <optional>
++#include <string>
+ 
+ #include "../../helpers/memory/Memory.hpp"
+ #include "../../helpers/time/Time.hpp"
+@@ -23,7 +24,8 @@ class CEventLoopTimer {
+ 
+     bool  cancelled();
+     // resets expires
+-    void call(SP<CEventLoopTimer> self);
++    void        call(SP<CEventLoopTimer> self);
++    std::string debugName() const;
+ 
+   private:
+     std::function<void(SP<CEventLoopTimer> self, void* data)> m_cb;
 diff --git a/src/managers/input/InputManager.cpp b/src/managers/input/InputManager.cpp
 index b39f439..6dcccd3 100644
 --- a/src/managers/input/InputManager.cpp
@@ -621,7 +707,7 @@ index 67e3381..d5660f3 100644
      m_damage.forEachRect([&](const auto& rect) {
          if (!readSucceeded)
 diff --git a/src/output/Monitor.cpp b/src/output/Monitor.cpp
-index 7775fca..14f7475 100644
+index 7775fca..40b5d68 100644
 --- a/src/output/Monitor.cpp
 +++ b/src/output/Monitor.cpp
 @@ -26,6 +26,7 @@
@@ -642,38 +728,59 @@ index 7775fca..14f7475 100644
  
  using namespace Hyprutils::String;
  using namespace Hyprutils::Utils;
-@@ -153,6 +157,38 @@ void CMonitor::onConnect(bool noRule) {
+@@ -153,6 +157,59 @@ void CMonitor::onConnect(bool noRule) {
              flags &= ~Aquamarine::IOutput::AQ_OUTPUT_PRESENT_HW_CLOCK;
          }
  
-+        // Phase-lock vblank timestamps to the hardware refresh grid (minimum recent phase).
-+        // NVIDIA flip events over Thunderbolt jitter by +0.3..1.0 ms (never early), which
-+        // destabilizes both late-latch deadlines and client wp_commit_timing targets.
++        // Phase-lock vblank timestamps to the hardware refresh grid using a rolling anchor and a
++        // sliding-window minimum (monotonic deque). NVIDIA flip events over Thunderbolt jitter by
++        // +0.3..1.0 ms (unilateral, never early), which destabilizes both late-latch deadlines and
++        // client wp_commit_timing targets. Advancing the anchor each present prevents spurious
++        // re-anchoring every 120 frames, while window expiration naturally tracks crystal drift.
 +        const uint64_t periodNs = event.refresh > 0 ? sc<uint64_t>(event.refresh) : (m_refreshRate > 1.f ? sc<uint64_t>(1'000'000'000.0 / m_refreshRate) : 16'666'667ULL);
 +        if (event.presented && !m_vrrActive && !m_tearingState.activelyTearing && periodNs > 0) {
-+            const uint64_t rawNs = sc<uint64_t>(ts.tv_sec) * 1'000'000'000ULL + sc<uint64_t>(ts.tv_nsec);
-+            const bool     reset = (m_vblankPhaseAnchorNs == 0) || (rawNs < m_vblankPhaseAnchorNs) || (m_vblankPhasePeriodNs == 0) ||
++            constexpr uint64_t PHASE_WINDOW = 120;
++            const uint64_t     rawNs        = sc<uint64_t>(ts.tv_sec) * 1'000'000'000ULL + sc<uint64_t>(ts.tv_nsec);
++            const bool         reset        = (m_vblankPhaseAnchorNs == 0) || (rawNs < m_vblankPhaseAnchorNs) || (m_vblankPhasePeriodNs == 0) ||
 +                (periodNs > m_vblankPhasePeriodNs ? (periodNs - m_vblankPhasePeriodNs) : (m_vblankPhasePeriodNs - periodNs)) > 10'000ULL ||
 +                (rawNs - m_vblankPhaseAnchorNs) > periodNs * 120ULL;
-+            if (reset) {
++            auto reanchor = [&]() {
 +                m_vblankPhaseAnchorNs = rawNs;
 +                m_vblankPhasePeriodNs = periodNs;
++                m_vblankPhaseIdx      = 0;
++                m_vblankPhaseMinQ.clear();
++                m_vblankPhaseMinQ.emplace_back(0, 0);
++            };
++            if (reset) {
++                reanchor();
 +            } else {
 +                const uint64_t n          = (rawNs - m_vblankPhaseAnchorNs + periodNs / 2ULL) / periodNs;
 +                const uint64_t expectedNs = m_vblankPhaseAnchorNs + n * periodNs;
 +                const int64_t  errNs      = sc<int64_t>(rawNs) - sc<int64_t>(expectedNs);
-+                if (errNs < 0 && -errNs <= sc<int64_t>(periodNs / 3ULL)) {
-+                    // Earlier than our anchor: closer to true hardware vblank — pull phase down.
-+                    m_vblankPhaseAnchorNs = sc<uint64_t>(sc<int64_t>(m_vblankPhaseAnchorNs) + errNs);
-+                } else if (errNs > 0 && errNs <= 2'000'000LL) {
-+                    // +0..2 ms late flip-event jitter: snap to grid, track 1% for crystal clock drift.
-+                    m_vblankPhaseAnchorNs += sc<uint64_t>(errNs / 100);
-+                    ts.tv_sec  = sc<time_t>(expectedNs / 1'000'000'000ULL);
-+                    ts.tv_nsec = sc<long>(expectedNs % 1'000'000'000ULL);
-+                } else if (errNs != 0) {
++                if (std::abs(errNs) > sc<int64_t>(periodNs / 3ULL)) {
 +                    // Large discontinuity (e.g. modeset): re-anchor to raw timestamp.
-+                    m_vblankPhaseAnchorNs = rawNs;
-+                    m_vblankPhasePeriodNs = periodNs;
++                    reanchor();
++                } else {
++                    m_vblankPhaseAnchorNs = expectedNs;
++                    ++m_vblankPhaseIdx;
++                    while (!m_vblankPhaseMinQ.empty() && m_vblankPhaseMinQ.back().second >= errNs)
++                        m_vblankPhaseMinQ.pop_back();
++                    m_vblankPhaseMinQ.emplace_back(m_vblankPhaseIdx, errNs);
++                    while (!m_vblankPhaseMinQ.empty() && (m_vblankPhaseIdx - m_vblankPhaseMinQ.front().first) >= PHASE_WINDOW)
++                        m_vblankPhaseMinQ.pop_front();
++
++                    const int64_t minErrNs = m_vblankPhaseMinQ.front().second;
++                    if (minErrNs != 0) {
++                        m_vblankPhaseAnchorNs = sc<uint64_t>(sc<int64_t>(m_vblankPhaseAnchorNs) + minErrNs);
++                        for (auto& entry : m_vblankPhaseMinQ)
++                            entry.second -= minErrNs;
++                    }
++
++                    const int64_t lateNs = sc<int64_t>(rawNs) - sc<int64_t>(m_vblankPhaseAnchorNs);
++                    if (lateNs > 0 && lateNs <= 2'000'000LL) {
++                        ts.tv_sec  = sc<time_t>(m_vblankPhaseAnchorNs / 1'000'000'000ULL);
++                        ts.tv_nsec = sc<long>(m_vblankPhaseAnchorNs % 1'000'000'000ULL);
++                    }
 +                }
 +            }
 +        }
@@ -681,7 +788,7 @@ index 7775fca..14f7475 100644
          PROTO::presentation->onPresented(m_self.lock(), ts, event.refresh, event.seq, flags, event.commitID, event.presented);
  
          m_commitCoordinator->onPresented(event.commitID, event.presented);
-@@ -162,6 +198,10 @@ void CMonitor::onConnect(bool noRule) {
+@@ -162,6 +219,10 @@ void CMonitor::onConnect(bool noRule) {
              return;
          }
  
@@ -692,7 +799,7 @@ index 7775fca..14f7475 100644
          if (m_pendingDpmsAnimation) {
              m_pendingDpmsAnimationCounter++;
              // we give ourselves 5 frames of a buffer. The first presentation event still doesn't usually say that we actually
-@@ -197,11 +237,11 @@ void CMonitor::onConnect(bool noRule) {
+@@ -197,11 +258,11 @@ void CMonitor::onConnect(bool noRule) {
              });
          }
  
@@ -708,7 +815,7 @@ index 7775fca..14f7475 100644
              auto const NOW = Time::steadyNow();
              if (m_activeWorkspace)
                  g_pHyprRenderer->sendFrameEventsToWorkspace(mon, m_activeWorkspace, NOW);
-@@ -209,9 +249,10 @@ void CMonitor::onConnect(bool noRule) {
+@@ -209,9 +270,10 @@ void CMonitor::onConnect(bool noRule) {
                  g_pHyprRenderer->sendFrameEventsToWorkspace(mon, m_activeSpecialWorkspace, NOW);
          }
  
@@ -721,7 +828,7 @@ index 7775fca..14f7475 100644
      });
  
      m_listeners.destroy = m_output->events.destroy.listen([this] {
-@@ -918,6 +959,7 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
+@@ -918,6 +980,7 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
  
      m_vrrActive = m_output->state->state().adaptiveSync // disabled here, will be tested in CConfigManager::ensureVRR()
          || m_createdByUser;                             // wayland backend doesn't allow for disabling adaptive_sync
@@ -729,7 +836,7 @@ index 7775fca..14f7475 100644
  
      m_pixelSize = m_size;
  
-@@ -1080,6 +1122,7 @@ void CMonitor::scheduleFrame(Aquamarine::IOutput::scheduleFrameReason reason) {
+@@ -1080,6 +1143,7 @@ void CMonitor::scheduleFrame(Aquamarine::IOutput::scheduleFrameReason reason) {
      if (m_renderingActive)
          m_pendingFrame = true;
  
@@ -737,7 +844,7 @@ index 7775fca..14f7475 100644
      m_output->scheduleFrame(reason);
  }
  
-@@ -1925,7 +1968,7 @@ uint16_t CMonitor::isDSBlocked(bool full) {
+@@ -1925,7 +1989,7 @@ uint16_t CMonitor::isDSBlocked(bool full) {
              reasons |= DS_BLOCK_WINDOWED;
              if (!full)
                  return reasons;
@@ -746,7 +853,7 @@ index 7775fca..14f7475 100644
              reasons |= DS_BLOCK_CONTENT;
              if (!full)
                  return reasons;
-@@ -1974,9 +2017,19 @@ uint16_t CMonitor::isDSBlocked(bool full) {
+@@ -1974,9 +2038,19 @@ uint16_t CMonitor::isDSBlocked(bool full) {
              return reasons;
      }
  
@@ -769,7 +876,7 @@ index 7775fca..14f7475 100644
          reasons |= DS_BLOCK_DMA;
          if (!full)
              return reasons;
-@@ -2015,10 +2068,10 @@ bool CMonitor::attemptDirectScanout() {
+@@ -2015,10 +2089,10 @@ bool CMonitor::attemptDirectScanout() {
          PROTO::presentation->tagQueued(m_self.lock(), 0, m_tearingState.activelyTearing, m_vrrActive);
  
          if (m_scanoutNeedsCursorUpdate) {
@@ -784,7 +891,7 @@ index 7775fca..14f7475 100644
  
              if (!m_output->commit()) {
                  LOG(Log::TRACE, "attemptDirectScanout: failed to commit cursor update");
-@@ -2041,8 +2094,8 @@ bool CMonitor::attemptDirectScanout() {
+@@ -2041,8 +2115,8 @@ bool CMonitor::attemptDirectScanout() {
      LOG(Log::TRACE, "attemptDirectScanout: surface {:x} passed, will attempt, buffer {} fmt: {} -> {} (mod {})", rc<uintptr_t>(PSURFACE.get()),
          rc<uintptr_t>(PSURFACE->m_current.buffer.m_buffer.get()), m_drmFormat, params.format, params.modifier);
  
@@ -795,7 +902,7 @@ index 7775fca..14f7475 100644
  
      // entering into scanout, so save monitor format
      if (m_lastScanout.expired())
-@@ -2090,7 +2143,8 @@ bool CMonitor::attemptDirectScanout() {
+@@ -2090,7 +2164,8 @@ bool CMonitor::attemptDirectScanout() {
      m_output->state->addDamage(scanoutDamage);
  
      // multigpu needs a fence to trigger fence syncing blits and also committing with the recreated dgpu fence
@@ -805,7 +912,7 @@ index 7775fca..14f7475 100644
          auto sync = g_pHyprRenderer->createSyncFDManager();
  
          if (sync && sync->isValid()) {
-@@ -2629,18 +2683,33 @@ bool CMonitorState::updateSwapchain() {
+@@ -2629,18 +2704,33 @@ bool CMonitorState::updateSwapchain() {
      if (!m_owner->m_output)
          return false;
  
@@ -844,7 +951,7 @@ index 7775fca..14f7475 100644
      options.format  = m_owner->m_drmFormat;
      options.scanout = true;
      options.length  = 3;
-@@ -2733,7 +2802,13 @@ WP<CMonitorResources> CMonitor::resources() {
+@@ -2733,7 +2823,13 @@ WP<CMonitorResources> CMonitor::resources() {
      const auto DRM_FORMAT = useFP16() ? DRM_FORMAT_ABGR16161616F : m_output->state->state().drmFormat;
      const auto DESC       = workBufferImageDescription();
  
@@ -860,10 +967,18 @@ index 7775fca..14f7475 100644
  
      if (m_resources->m_imageDescription != DESC)
 diff --git a/src/output/Monitor.hpp b/src/output/Monitor.hpp
-index c37e48c..e83c478 100644
+index c37e48c..db03c33 100644
 --- a/src/output/Monitor.hpp
 +++ b/src/output/Monitor.hpp
-@@ -105,7 +105,8 @@ namespace Monitor {
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "../defines.hpp"
++#include <deque>
+ #include <stack>
+ #include <vector>
+ #include "../SharedDefs.hpp"
+@@ -105,7 +106,8 @@ namespace Monitor {
          CMonitorZoomController      m_zoomController;
  
          bool                        m_dpmsStatus       = true;
@@ -873,16 +988,28 @@ index c37e48c..e83c478 100644
          bool                        m_enabled10bit     = false; // as above, this can be TRUE even if 10 bit failed.
          NCMType::eCMType            m_cmType           = NCMType::CM_SRGB;
          NTransferFunction::eTF      m_sdrEotf          = NTransferFunction::TF_DEFAULT;
-@@ -138,6 +139,8 @@ namespace Monitor {
+@@ -132,12 +134,16 @@ namespace Monitor {
+         SP<Render::ITexture>        m_background;
  
-         UP<CMonitorFrameScheduler>     m_frameScheduler;
-         UP<COutputCommitCoordinator>   m_commitCoordinator;
-+        uint64_t                       m_vblankPhaseAnchorNs = 0;
-+        uint64_t                       m_vblankPhasePeriodNs = 0;
+         // explicit sync
+-        Hyprutils::OS::CFileDescriptor m_inFence; // TODO: remove when aq uses CFileDescriptor
++        Hyprutils::OS::CFileDescriptor           m_inFence; // TODO: remove when aq uses CFileDescriptor
+ 
+-        PHLMONITORREF                  m_self;
++        PHLMONITORREF                            m_self;
+ 
+-        UP<CMonitorFrameScheduler>     m_frameScheduler;
+-        UP<COutputCommitCoordinator>   m_commitCoordinator;
++        UP<CMonitorFrameScheduler>               m_frameScheduler;
++        UP<COutputCommitCoordinator>             m_commitCoordinator;
++        uint64_t                                 m_vblankPhaseAnchorNs = 0;
++        uint64_t                                 m_vblankPhasePeriodNs = 0;
++        uint64_t                                 m_vblankPhaseIdx      = 0;
++        std::deque<std::pair<uint64_t, int64_t>> m_vblankPhaseMinQ;
  
          // mirroring
          PHLMONITORREF              m_mirrorOf;
-@@ -385,6 +388,9 @@ namespace Monitor {
+@@ -385,6 +391,9 @@ namespace Monitor {
          bool                                useFP16();
          NColorManagement::PImageDescription workBufferImageDescription();
          WP<Monitor::CMonitorResources>      resources();
@@ -893,10 +1020,10 @@ index c37e48c..e83c478 100644
        private:
          void                updateMatrix();
 diff --git a/src/output/MonitorFrameScheduler.cpp b/src/output/MonitorFrameScheduler.cpp
-index 7c76e17..faae5b2 100644
+index 7c76e17..59b3b03 100644
 --- a/src/output/MonitorFrameScheduler.cpp
 +++ b/src/output/MonitorFrameScheduler.cpp
-@@ -1,15 +1,163 @@
+@@ -1,15 +1,162 @@
  #include "MonitorFrameScheduler.hpp"
  #include "../config/ConfigValue.hpp"
  #include "../Compositor.hpp"
@@ -916,7 +1043,7 @@ index 7c76e17..faae5b2 100644
 +    std::vector<WP<CMonitorFrameScheduler>> s_pendingFrames;
 +    bool                                    s_flushScheduled = false;
 +
-+    bool hasActiveMonitorAnimation(const PHLMONITOR& mon) {
++    bool                                    hasActiveMonitorAnimation(const PHLMONITOR& mon) {
 +        if (!mon)
 +            return false;
 +        if (const auto WS = mon->m_activeWorkspace; WS && (WS->m_renderOffset->isBeingAnimated() || WS->m_alpha->isBeingAnimated()))
@@ -926,8 +1053,7 @@ index 7c76e17..faae5b2 100644
 +        for (const auto& w : Desktop::windowState()->windows()) {
 +            if (!w || !w->mapped() || w->m_monitor != mon)
 +                continue;
-+            if (w->positionAnimation()->isBeingAnimated() || w->sizeAnimation()->isBeingAnimated() ||
-+                w->presentation().alpha(Desktop::View::WINDOW_ALPHA_FADE)->isBeingAnimated())
++            if (w->positionAnimation()->isBeingAnimated() || w->sizeAnimation()->isBeingAnimated() || w->presentation().alpha(Desktop::View::WINDOW_ALPHA_FADE)->isBeingAnimated())
 +                return true;
 +        }
 +        for (const auto& fadeout : Desktop::fadingOutState()->fadeouts()) {
@@ -1061,7 +1187,7 @@ index 7c76e17..faae5b2 100644
  }
  
  bool CMonitorFrameScheduler::newSchedulingEnabled() {
-@@ -53,33 +201,161 @@ void CMonitorFrameScheduler::onSyncFired() {
+@@ -53,33 +200,161 @@ void CMonitorFrameScheduler::onSyncFired() {
      onFinishRender();
  }
  
@@ -1235,7 +1361,7 @@ index 7c76e17..faae5b2 100644
  }
  
  void CMonitorFrameScheduler::onFrame() {
-@@ -87,6 +363,95 @@ void CMonitorFrameScheduler::onFrame() {
+@@ -87,6 +362,98 @@ void CMonitorFrameScheduler::onFrame() {
      if (!PMONITOR || !canRender())
          return;
  
@@ -1311,7 +1437,10 @@ index 7c76e17..faae5b2 100644
 +            --m_crossGpuBypassFrames;
 +
 +        // Only evaluate late-latch miss rate on frames that actually submitted a commit.
-+        if (m_commits > commitsBefore && pendingTarget != std::chrono::steady_clock::time_point{})
++        // With async_commit enabled, m_events.commit fires later in onCommitResult(), so also check
++        // hasPendingCommit() (guaranteed false at executeFrame() entry via canRender()).
++        const bool submittedCommit = (m_commits > commitsBefore) || (PMONITOR->m_commitCoordinator && PMONITOR->m_commitCoordinator->hasPendingCommit());
++        if (submittedCommit)
 +            m_committedLatchTarget = pendingTarget;
 +
 +        // After a higher-Hz frame finishes (whether via flushPendingFrames or onFrame fast path),
@@ -1331,7 +1460,7 @@ index 7c76e17..faae5b2 100644
      PMONITOR->recheckSolitary();
  
      PMONITOR->m_tearingState.busy = false;
-@@ -104,6 +469,16 @@ void CMonitorFrameScheduler::onFrame() {
+@@ -104,6 +471,16 @@ void CMonitorFrameScheduler::onFrame() {
          PMONITOR->m_lastPresentationTimer.reset();
  
          g_pHyprRenderer->renderMonitor(PMONITOR);
@@ -1348,7 +1477,7 @@ index 7c76e17..faae5b2 100644
          return;
      }
  
-@@ -120,24 +495,44 @@ void CMonitorFrameScheduler::onFrame() {
+@@ -120,24 +497,44 @@ void CMonitorFrameScheduler::onFrame() {
      // FIXME: this is horrible. "renderMonitor" should not be able to do that.
      auto self = m_self;
  
@@ -8047,10 +8176,10 @@ index ffaa353..4ae0c3c 100644
          friend class CGLElementRenderer;
 diff --git a/src/render/PerGpuProf.hpp b/src/render/PerGpuProf.hpp
 new file mode 100644
-index 0000000..d3e093b
+index 0000000..b423158
 --- /dev/null
 +++ b/src/render/PerGpuProf.hpp
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,321 @@
 +#pragma once
 +
 +#include <algorithm>
@@ -8077,6 +8206,8 @@ index 0000000..d3e093b
 +        BACKPRESSURE   = 1u << 6,
 +        DIRECT_LINEAR  = 1u << 7,
 +        LATE_LATCH     = 1u << 8,
++        ZC_LATCH       = 1u << 9,
++        ZC_DOWNSCALE   = 1u << 10,
 +    };
 +
 +    inline uint32_t parseDisableFlags(std::string_view sv) {
@@ -8106,6 +8237,10 @@ index 0000000..d3e093b
 +                m |= static_cast<uint32_t>(eDisableFlag::DIRECT_LINEAR);
 +            else if (tok == "late_latch")
 +                m |= static_cast<uint32_t>(eDisableFlag::LATE_LATCH);
++            else if (tok == "zc_latch")
++                m |= static_cast<uint32_t>(eDisableFlag::ZC_LATCH);
++            else if (tok == "zc_downscale")
++                m |= static_cast<uint32_t>(eDisableFlag::ZC_DOWNSCALE);
 +            if (pos == std::string_view::npos)
 +                break;
 +            sv.remove_prefix(pos + 1);
@@ -9887,10 +10022,10 @@ index 0000000..63c9b6c
 +}
 diff --git a/src/render/gl/GLForeignTexture.cpp b/src/render/gl/GLForeignTexture.cpp
 new file mode 100644
-index 0000000..b3d29ed
+index 0000000..74eca4a
 --- /dev/null
 +++ b/src/render/gl/GLForeignTexture.cpp
-@@ -0,0 +1,1576 @@
+@@ -0,0 +1,1783 @@
 +#include "GLForeignTexture.hpp"
 +#include "GLVulkanCopy.hpp"
 +#include "../PerGpuProf.hpp"
@@ -9904,6 +10039,7 @@ index 0000000..b3d29ed
 +#include "../../helpers/time/Time.hpp"
 +#include "../../managers/eventLoop/EventLoopManager.hpp"
 +#include "../../output/Monitor.hpp"
++#include "../../output/MonitorFrameScheduler.hpp"
 +#include "../../protocols/types/Buffer.hpp"
 +#include "../../state/MonitorState.hpp"
 +#include <aquamarine/backend/DRM.hpp>
@@ -10515,28 +10651,41 @@ index 0000000..b3d29ed
 +        }
 +    };
 +
++    enum class eVisibleRegionKind : uint8_t {
++        UNKNOWN, // unmapped surface or no global box
++        EMPTY,   // known global box, zero overlap with any enabled monitor on dstDevID
++        PARTIAL, // overlaps at least one enabled monitor on dstDevID
++    };
++
++    struct SVisibleRegion {
++        eVisibleRegionKind kind = eVisibleRegionKind::UNKNOWN;
++        CRegion            region;
++        Vector2D           displaySize{}; // max physical display size on dstDevID (for downscale before TB3)
++    };
++
 +    // Returns the portion of `buffer` (in buffer-local pixel coordinates) that currently overlaps
-+    // any enabled monitor composited by `dstDevID`. Returns std::nullopt when unknown (unmapped
-+    // surface or no global box) so the caller falls back to full damage.
-+    std::optional<CRegion> visibleBufferRegionForDevice(const SP<Aquamarine::IBuffer>& buffer, dev_t dstDevID, const Vector2D& bufSize) {
++    // any enabled monitor composited by `dstDevID`, distinguishing "no overlap" (EMPTY) from
++    // "cannot determine" (UNKNOWN) so speculative pushes don't copy for off-GPU surfaces.
++    SVisibleRegion visibleBufferRegionForDevice(const SP<Aquamarine::IBuffer>& buffer, dev_t dstDevID, const Vector2D& bufSize) {
 +        if (!buffer || !g_pHyprOpenGL || bufSize.x <= 0 || bufSize.y <= 0)
-+            return std::nullopt;
++            return {};
 +        const auto HLBUF = dynamic_cast<IHLBuffer*>(buffer.get());
 +        if (!HLBUF)
-+            return std::nullopt;
++            return {};
 +        const auto SURF_RES = HLBUF->m_lastSurface.lock();
 +        if (!SURF_RES)
-+            return std::nullopt;
++            return {};
 +        const auto WLSURF = Desktop::View::CWLSurface::fromResource(SURF_RES);
 +        if (!WLSURF)
-+            return std::nullopt;
++            return {};
 +        const auto OPT_BOX = WLSURF->getSurfaceBoxGlobal();
 +        if (!OPT_BOX || OPT_BOX->w <= 0 || OPT_BOX->h <= 0)
-+            return std::nullopt;
++            return {};
 +
 +        const double sx = bufSize.x / OPT_BOX->w;
 +        const double sy = bufSize.y / OPT_BOX->h;
 +        CRegion      vis;
++        Vector2D     maxDispSize{};
 +        for (const auto& m : State::monitorState()->monitors()) {
 +            if (!m || !m->m_enabled)
 +                continue;
@@ -10546,14 +10695,85 @@ index 0000000..b3d29ed
 +            const CBox inter = OPT_BOX->intersection(monBox);
 +            if (inter.w <= 0 || inter.h <= 0)
 +                continue;
++            const double scale = std::max(1.0, sc<double>(m->m_scale));
++            maxDispSize.x      = std::max(maxDispSize.x, OPT_BOX->w * scale);
++            maxDispSize.y      = std::max(maxDispSize.y, OPT_BOX->h * scale);
 +            CBox local{(inter.x - OPT_BOX->x) * sx, (inter.y - OPT_BOX->y) * sy, inter.w * sx, inter.h * sy};
 +            local.expand(4);
 +            vis.add(local);
 +        }
 +        vis.intersect(CBox{{}, bufSize});
 +        if (vis.empty())
-+            return std::nullopt; // bind() is drawing on dstDevID right now: never drop the copy
-+        return vis;
++            return {.kind = eVisibleRegionKind::EMPTY};
++        return {.kind = eVisibleRegionKind::PARTIAL, .region = std::move(vis), .displaySize = maxDispSize};
++    }
++
++    // Returns the earliest next vblank deadline among enabled monitors composited by dstDevID
++    // (preferring monitors that overlap this surface), or nullopt if none is active.
++    std::optional<std::chrono::steady_clock::time_point> nextDstVblankForDevice(const SP<Aquamarine::IBuffer>& buffer, dev_t dstDevID, std::chrono::steady_clock::time_point now) {
++        if (!g_pHyprOpenGL)
++            return std::nullopt;
++
++        std::optional<CBox> surfBox;
++        if (const auto HLBUF = dynamic_cast<IHLBuffer*>(buffer.get())) {
++            if (const auto SURF_RES = HLBUF->m_lastSurface.lock()) {
++                if (const auto WLSURF = Desktop::View::CWLSurface::fromResource(SURF_RES))
++                    surfBox = WLSURF->getSurfaceBoxGlobal();
++            }
++        }
++
++        std::optional<std::chrono::steady_clock::time_point> bestOverlap;
++        std::optional<std::chrono::steady_clock::time_point> bestAny;
++        for (const auto& m : State::monitorState()->monitors()) {
++            if (!m || !m->m_enabled || !m->m_frameScheduler)
++                continue;
++            if (g_pHyprOpenGL->deviceIDFor(m) != dstDevID)
++                continue;
++            const auto dl = m->m_frameScheduler->nextVblankDeadline(now);
++            if (!bestAny || dl < *bestAny)
++                bestAny = dl;
++            if (surfBox && surfBox->w > 0 && surfBox->h > 0) {
++                const CBox inter = surfBox->intersection(CBox{m->m_position, m->m_size});
++                if (inter.w > 0 && inter.h > 0 && (!bestOverlap || dl < *bestOverlap))
++                    bestOverlap = dl;
++            }
++        }
++        return bestOverlap ? bestOverlap : bestAny;
++    }
++
++    // When a high-res buffer (e.g. 4K video) is displayed in a much smaller window (e.g. 720p),
++    // downscale on the source GPU before crossing the Thunderbolt staging buffer.
++    Vector2D computeDownscaledTransferSize(const Vector2D& bufSize, const Vector2D& displaySize) {
++        if (PerGpuProf::isDisabled(PerGpuProf::eDisableFlag::ZC_DOWNSCALE))
++            return {};
++        if (displaySize.x <= 0.0 || displaySize.y <= 0.0 || bufSize.x <= 0.0 || bufSize.y <= 0.0)
++            return {};
++        if (bufSize.x < displaySize.x * 1.5 && bufSize.y < displaySize.y * 1.5)
++            return {};
++        const double tw = std::clamp(std::ceil(displaySize.x), 64.0, bufSize.x);
++        const double th = std::clamp(std::ceil(displaySize.y), 64.0, bufSize.y);
++        if (tw >= bufSize.x && th >= bufSize.y)
++            return {};
++        return {tw, th};
++    }
++
++    std::vector<CBox> scaleDamageBoxes(std::span<const CBox> boxes, const Vector2D& srcSize, const Vector2D& dstSize, uint64_t& outBytes) {
++        std::vector<CBox> scaled;
++        scaled.reserve(boxes.size());
++        const double sx = dstSize.x / srcSize.x;
++        const double sy = dstSize.y / srcSize.y;
++        outBytes        = 0;
++        for (const auto& b : boxes) {
++            const double x1 = std::max(0.0, std::floor(b.x * sx) - 1.0);
++            const double y1 = std::max(0.0, std::floor(b.y * sy) - 1.0);
++            const double x2 = std::min(dstSize.x, std::ceil((b.x + b.w) * sx) + 1.0);
++            const double y2 = std::min(dstSize.y, std::ceil((b.y + b.h) * sy) + 1.0);
++            if (x2 > x1 && y2 > y1) {
++                scaled.emplace_back(x1, y1, x2 - x1, y2 - y1);
++                outBytes += sc<uint64_t>(x2 - x1) * sc<uint64_t>(y2 - y1) * 4;
++            }
++        }
++        return scaled;
 +    }
 +
 +    void scheduleDstMonitorFrame(const WP<CGLDeviceContext>& dstDev, const WP<Aquamarine::IBuffer>& bufRef = {}) {
@@ -10631,6 +10851,10 @@ index 0000000..b3d29ed
 +CGLForeignTexture::~CGLForeignTexture() {
 +    if (m_alive)
 +        m_alive->store(false);
++    if (m_zcLatchTimer && g_pEventLoopManager) {
++        g_pEventLoopManager->removeTimer(m_zcLatchTimer);
++        m_zcLatchTimer.reset();
++    }
 +    cancelZeroCopyInFlight();
 +    releaseAsyncSlots();
 +}
@@ -10834,7 +11058,31 @@ index 0000000..b3d29ed
 +    return true;
 +}
 +
++bool CGLForeignTexture::wasRecentlyBound(std::chrono::steady_clock::duration maxAge) const {
++    return m_lastBindAt != std::chrono::steady_clock::time_point{} && (std::chrono::steady_clock::now() - m_lastBindAt) <= maxAge;
++}
++
++bool CGLForeignTexture::canTryZeroCopy() const {
++    if (m_zeroCopyFailCount == 0)
++        return true;
++    return std::chrono::steady_clock::now() >= m_zeroCopyRetryAfter;
++}
++
++void CGLForeignTexture::noteZeroCopyFailed() {
++    if (m_zeroCopyFailCount < 3)
++        ++m_zeroCopyFailCount;
++    static constexpr int BACKOFF_SEC[3] = {5, 15, 60};
++    const int            sec            = BACKOFF_SEC[std::min<size_t>(m_zeroCopyFailCount - 1, 2)];
++    m_zeroCopyRetryAfter                = std::chrono::steady_clock::now() + std::chrono::seconds(sec);
++}
++
++void CGLForeignTexture::resetZeroCopyFailure() {
++    m_zeroCopyFailCount  = 0;
++    m_zeroCopyRetryAfter = {};
++}
++
 +void CGLForeignTexture::bind() {
++    m_lastBindAt = std::chrono::steady_clock::now();
 +    if (!m_inRefresh && (m_stale || m_asyncCount > 0 || m_zcInFlight.active))
 +        refresh();
 +
@@ -10853,6 +11101,11 @@ index 0000000..b3d29ed
 +
 +bool CGLForeignTexture::retarget(SP<Aquamarine::IBuffer> buffer, SP<Aquamarine::CDRMBackend> owner, bool opaque, const CRegion& damage) {
 +    if (!buffer || buffer->size != m_size || opaque != m_opaque || owner != m_owner.lock())
++        return false;
++
++    // Discard idle foreign textures that haven't been bound on this GPU for >5 s so a surface
++    // that moved off this GPU frees its VRAM and stops tracking damage here.
++    if (m_lastBindAt != std::chrono::steady_clock::time_point{} && !m_zcInFlight.active && m_asyncCount == 0 && !wasRecentlyBound(std::chrono::seconds(5)))
 +        return false;
 +
 +    m_buffer = buffer;
@@ -10905,8 +11158,10 @@ index 0000000..b3d29ed
 +    if (WAS_STALE && !m_filled)
 +        m_damage.add(FULL);
 +
-+    const auto                   DSTDEV = deviceContext().lock();
-+    const std::optional<CRegion> VIS    = (WAS_STALE && DSTDEV) ? visibleBufferRegionForDevice(BUFFER, DSTDEV->deviceID(), m_size) : std::nullopt;
++    const auto           DSTDEV  = deviceContext().lock();
++    const SVisibleRegion VIS_RES = (WAS_STALE && DSTDEV) ? visibleBufferRegionForDevice(BUFFER, DSTDEV->deviceID(), m_size) : SVisibleRegion{};
++    // bind() is drawing on DSTDEV right now: only clip when a non-empty overlap is known.
++    const std::optional<CRegion> VIS    = (VIS_RES.kind == eVisibleRegionKind::PARTIAL) ? std::optional<CRegion>{VIS_RES.region} : std::nullopt;
 +    const CRegion                EFFDMG = VIS ? m_damage.copy().intersect(*VIS) : m_damage;
 +    std::vector<CBox>            boxes  = WAS_STALE ? damageBoxes(EFFDMG, FULL) : std::vector<CBox>{};
 +    if (boxes.empty()) {
@@ -10937,11 +11192,13 @@ index 0000000..b3d29ed
 +        boxesB += sc<uint64_t>(b.w) * sc<uint64_t>(b.h) * 4;
 +    }
 +
-+    if (GLSOURCE && !m_zeroCopyFailed) {
++    if (GLSOURCE && canTryZeroCopy()) {
 +        if (m_filled && !PerGpuProf::isDisabled(PerGpuProf::eDisableFlag::ASYNC_ZC)) {
 +            bool busy = false;
-+            if (kickZeroCopy(GLSOURCE, boxes, VIS, boxesB, &busy)) {
-+                harvestZeroCopy();
++            if (kickZeroCopy(GLSOURCE, boxes, VIS, VIS_RES.displaySize, boxesB, &busy)) {
++                resetZeroCopyFailure();
++                if (alive->load())
++                    harvestZeroCopy();
 +                return;
 +            }
 +            if (busy) {
@@ -10953,7 +11210,8 @@ index 0000000..b3d29ed
 +
 +        bool usedBlit = false;
 +        bool busy     = false;
-+        if (refreshZeroCopy(GLSOURCE, boxes, &usedBlit, &busy)) {
++        if (refreshZeroCopy(GLSOURCE, boxes, VIS_RES.displaySize, &usedBlit, &busy)) {
++            resetZeroCopyFailure();
 +            if (profOn) {
 +                const uint64_t dt = PerGpuProf::nowUs() - profT0;
 +                (usedBlit ? PerGpuProf::state().ftZcBlit : PerGpuProf::state().ftZcDraw).add(dt, boxesB);
@@ -10975,10 +11233,10 @@ index 0000000..b3d29ed
 +        // expected from an NVIDIA source, which can't draw into the staging pool
 +        LOG(OWNER ? Log::DEBUG : Log::WARN, "CGLForeignTexture: no zero-copy path from {}, using async PBO readback ({})", OWNER ? OWNER->gpuName : std::string{"the primary GPU"},
 +            PerGpuProf::state().lastZcFail);
-+        m_zeroCopyFailed = true;
-+        m_filled         = false;
-+        boxes            = {FULL}; // a failed copy may have left any part of the texture behind
-+        boxesB           = sc<uint64_t>(m_size.x) * sc<uint64_t>(m_size.y) * 4;
++        noteZeroCopyFailed();
++        m_filled = false;
++        boxes    = {FULL}; // a failed copy may have left any part of the texture behind
++        boxesB   = sc<uint64_t>(m_size.x) * sc<uint64_t>(m_size.y) * 4;
 +    }
 +
 +    CRegion region;
@@ -11048,7 +11306,7 @@ index 0000000..b3d29ed
 +    markCopied();
 +}
 +
-+bool CGLForeignTexture::refreshZeroCopy(CGLTexture* source, std::span<const CBox> boxes, bool* outUsedBlit, bool* outBusy) {
++bool CGLForeignTexture::refreshZeroCopy(CGLTexture* source, std::span<const CBox> boxes, const Vector2D& displaySize, bool* outUsedBlit, bool* outBusy) {
 +    if (outBusy)
 +        *outBusy = false;
 +    if (source->m_size != m_size)
@@ -11059,10 +11317,24 @@ index 0000000..b3d29ed
 +    if (!SRCDEV || !DSTDEV || SRCDEV == DSTDEV)
 +        return false;
 +
-+    const auto W = sc<uint32_t>(m_size.x), H = sc<uint32_t>(m_size.y);
-+    auto&      pool = sharedPoolFor(SRCDEV->deviceID(), DSTDEV->deviceID());
++    auto&          pool        = sharedPoolFor(SRCDEV->deviceID(), DSTDEV->deviceID());
++    const Vector2D downscaleSz = pool.useVulkanSrc ? Vector2D{} : computeDownscaledTransferSize(m_size, displaySize);
++    const bool     downscaled  = downscaleSz.x > 0.0 && downscaleSz.y > 0.0;
++    const auto     W           = sc<uint32_t>(downscaled ? downscaleSz.x : m_size.x);
++    const auto     H           = sc<uint32_t>(downscaled ? downscaleSz.y : m_size.y);
 +    if (!pool.ensure(source, this, W, H))
 +        return false;
++
++    // Re-check pool.useVulkanSrc after pool.ensure() (first init may select Vulkan on NVIDIA).
++    const Vector2D    sampleSz = (downscaled && !pool.useVulkanSrc) ? downscaleSz : Vector2D{};
++    const bool        doScale  = sampleSz.x > 0.0 && sampleSz.y > 0.0;
++    std::vector<CBox> stageBoxes;
++    uint64_t          scaledBytes = 0;
++    if (doScale) {
++        stageBoxes = scaleDamageBoxes(boxes, m_size, sampleSz, scaledBytes);
++        if (stageBoxes.empty())
++            return false;
++    }
 +
 +    size_t IDX = pool.slots.size();
 +    for (size_t k = 0; k < pool.slots.size(); ++k) {
@@ -11105,7 +11377,7 @@ index 0000000..b3d29ed
 +                   [&] {
 +                       if (slot.released.isValid() && !waitFence(SRCDEV->eglDisplay(), std::move(slot.released)))
 +                           return;
-+                       if (source->drawTo(slot.srcFB, boxes))
++                       if (source->drawTo(slot.srcFB, doScale ? std::span<const CBox>{stageBoxes} : boxes, sampleSz))
 +                           ready = exportFence(SRCDEV->eglDisplay());
 +                   },
 +                   /*flushOnExit=*/false) ||
@@ -11135,7 +11407,7 @@ index 0000000..b3d29ed
 +
 +                const uint64_t tCopy0     = profOn ? PerGpuProf::nowUs() : 0;
 +                bool           blitFailed = false;
-+                copied                    = copyFrom(slot.dstStagingTex, BLIT_FB, boxes, &blitFailed, pool.dstTarget, Vector2D{sc<double>(pool.w), sc<double>(pool.h)});
++                copied                    = copyFrom(slot.dstStagingTex, BLIT_FB, boxes, &blitFailed, pool.dstTarget, Vector2D{sc<double>(pool.w), sc<double>(pool.h)}, sampleSz);
 +                if (profOn)
 +                    PerGpuProf::state().ftDstCopyUs.add(PerGpuProf::nowUs() - tCopy0);
 +                if (blitFailed) {
@@ -11166,7 +11438,7 @@ index 0000000..b3d29ed
 +    return true;
 +}
 +
-+void CGLForeignTexture::cancelZeroCopyInFlight() {
++void CGLForeignTexture::cancelZeroCopyInFlight(bool requeueDamage) {
 +    if (!m_zcInFlight.active)
 +        return;
 +
@@ -11175,6 +11447,16 @@ index 0000000..b3d29ed
 +    auto zc             = std::move(m_zcInFlight);
 +    m_zcInFlight        = SZeroCopyInFlight{};
 +    m_zcInFlight.active = false;
++
++    if (requeueDamage) {
++        if (!zc.boxes.empty()) {
++            for (const auto& b : zc.boxes)
++                m_damage.add(b);
++            m_stale = true;
++        } else {
++            invalidate();
++        }
++    }
 +
 +    if (zc.waiter && g_pEventLoopManager)
 +        g_pEventLoopManager->removeReadableWaiter(zc.waiter);
@@ -11208,7 +11490,10 @@ index 0000000..b3d29ed
 +void CGLForeignTexture::tryPushZeroCopy() {
 +    if (PerGpuProf::isDisabled(PerGpuProf::eDisableFlag::ASYNC_ZC))
 +        return;
-+    if (!m_filled || m_zeroCopyFailed || m_zcInFlight.active || !m_texID || !m_stale)
++    if (!m_filled || !canTryZeroCopy() || m_zcInFlight.active || !m_texID || !m_stale)
++        return;
++    // Only push speculative cross-GPU copies for textures recently drawn on this GPU.
++    if (!wasRecentlyBound(std::chrono::milliseconds(500)))
 +        return;
 +    if (!g_pCompositor || g_pCompositor->m_isShuttingDown || !g_pHyprOpenGL)
 +        return;
@@ -11218,8 +11503,44 @@ index 0000000..b3d29ed
 +    if (!BUFFER || !DSTDEV)
 +        return;
 +
-+    const CBox                   FULL   = {{}, m_size};
-+    const std::optional<CRegion> VIS    = visibleBufferRegionForDevice(BUFFER, DSTDEV->deviceID(), m_size);
++    // Pace speculative cross-GPU copies to the destination monitor's vblank instead of the
++    // client's commit rate: latch at (nextVblank - copyCost - 1.5 ms) so at most 1 copy crosses
++    // Thunderbolt per destination vblank and the latest commit wins.
++    if (!PerGpuProf::isDisabled(PerGpuProf::eDisableFlag::ZC_LATCH) && g_pEventLoopManager) {
++        const auto NOW = std::chrono::steady_clock::now();
++        if (const auto nextVb = nextDstVblankForDevice(BUFFER, DSTDEV->deviceID(), NOW)) {
++            const auto leadUs  = std::clamp(m_zcCopyCostUs + 1500, int64_t{2000}, int64_t{5500});
++            const auto latchAt = *nextVb - std::chrono::microseconds(leadUs);
++            if (NOW < latchAt) {
++                if (!m_zcLatchTimer) {
++                    auto alive     = m_alive;
++                    m_zcLatchTimer = makeShared<CEventLoopTimer>(
++                        std::nullopt,
++                        [this, alive](SP<CEventLoopTimer> self, void*) {
++                            if (!alive || !alive->load())
++                                return;
++                            self->updateTimeout(std::nullopt);
++                            tryPushZeroCopy();
++                        },
++                        nullptr);
++                    g_pEventLoopManager->addTimer(m_zcLatchTimer);
++                }
++                const auto waitUs = std::chrono::duration_cast<std::chrono::microseconds>(latchAt - NOW);
++                if (!m_zcLatchTimer->armed() || m_zcLatchTimer->leftUs() > sc<float>(waitUs.count() + 200))
++                    m_zcLatchTimer->updateTimeout(waitUs);
++                return;
++            }
++        }
++    }
++
++    if (m_zcLatchTimer && m_zcLatchTimer->armed())
++        m_zcLatchTimer->updateTimeout(std::nullopt);
++
++    const CBox           FULL    = {{}, m_size};
++    const SVisibleRegion VIS_RES = visibleBufferRegionForDevice(BUFFER, DSTDEV->deviceID(), m_size);
++    if (VIS_RES.kind == eVisibleRegionKind::EMPTY)
++        return;
++    const std::optional<CRegion> VIS    = (VIS_RES.kind == eVisibleRegionKind::PARTIAL) ? std::optional<CRegion>{VIS_RES.region} : std::nullopt;
 +    const CRegion                EFFDMG = VIS ? m_damage.copy().intersect(*VIS) : m_damage;
 +    const auto                   boxes  = damageBoxes(EFFDMG, FULL);
 +    if (boxes.empty())
@@ -11237,10 +11558,12 @@ index 0000000..b3d29ed
 +    }
 +
 +    bool busy = false;
-+    kickZeroCopy(GLSOURCE, boxes, VIS, boxesB, &busy);
++    if (kickZeroCopy(GLSOURCE, boxes, VIS, VIS_RES.displaySize, boxesB, &busy))
++        resetZeroCopyFailure();
 +}
 +
-+bool CGLForeignTexture::kickZeroCopy(CGLTexture* source, std::span<const CBox> boxes, const std::optional<CRegion>& vis, uint64_t bytes, bool* outBusy) {
++bool CGLForeignTexture::kickZeroCopy(CGLTexture* source, std::span<const CBox> boxes, const std::optional<CRegion>& vis, const Vector2D& displaySize, uint64_t bytes,
++                                     bool* outBusy) {
 +    if (outBusy)
 +        *outBusy = false;
 +    if (m_zcInFlight.active || source->m_size != m_size || boxes.empty())
@@ -11251,10 +11574,23 @@ index 0000000..b3d29ed
 +    if (!SRCDEV || !DSTDEV || SRCDEV == DSTDEV)
 +        return false;
 +
-+    const auto W = sc<uint32_t>(m_size.x), H = sc<uint32_t>(m_size.y);
-+    auto&      pool = sharedPoolFor(SRCDEV->deviceID(), DSTDEV->deviceID());
++    auto&          pool        = sharedPoolFor(SRCDEV->deviceID(), DSTDEV->deviceID());
++    const Vector2D downscaleSz = pool.useVulkanSrc ? Vector2D{} : computeDownscaledTransferSize(m_size, displaySize);
++    const bool     downscaled  = downscaleSz.x > 0.0 && downscaleSz.y > 0.0;
++    const auto     W           = sc<uint32_t>(downscaled ? downscaleSz.x : m_size.x);
++    const auto     H           = sc<uint32_t>(downscaled ? downscaleSz.y : m_size.y);
 +    if (!pool.ensure(source, this, W, H))
 +        return false;
++
++    const Vector2D    sampleSz = (downscaled && !pool.useVulkanSrc) ? downscaleSz : Vector2D{};
++    const bool        doScale  = sampleSz.x > 0.0 && sampleSz.y > 0.0;
++    std::vector<CBox> stageBoxes;
++    uint64_t          transferBytes = bytes;
++    if (doScale) {
++        stageBoxes = scaleDamageBoxes(boxes, m_size, sampleSz, transferBytes);
++        if (stageBoxes.empty())
++            return false;
++    }
 +
 +    // Pick a free staging slot not currently owned by another in-flight texture.
 +    size_t idx = pool.slots.size();
@@ -11298,7 +11634,7 @@ index 0000000..b3d29ed
 +                   [&] {
 +                       if (slot.released.isValid() && !waitFence(SRCDEV->eglDisplay(), std::move(slot.released)))
 +                           return;
-+                       if (source->drawTo(slot.srcFB, boxes))
++                       if (source->drawTo(slot.srcFB, doScale ? std::span<const CBox>{stageBoxes} : boxes, sampleSz))
 +                           ready = exportFence(SRCDEV->eglDisplay());
 +                   },
 +                   /*flushOnExit=*/false) ||
@@ -11316,19 +11652,31 @@ index 0000000..b3d29ed
 +    m_zcInFlight.poolGen   = pool.generation;
 +    m_zcInFlight.slotIdx   = idx;
 +    m_zcInFlight.boxes.assign(boxes.begin(), boxes.end());
-+    m_zcInFlight.vis       = vis;
-+    m_zcInFlight.bytes     = bytes;
-+    m_zcInFlight.vkSwapped = vkRBSwapped;
-+    m_zcInFlight.useVulkan = pool.useVulkanSrc;
++    m_zcInFlight.vis        = vis;
++    m_zcInFlight.sampleSize = sampleSz;
++    m_zcInFlight.bytes      = transferBytes;
++    m_zcInFlight.vkSwapped  = vkRBSwapped;
++    m_zcInFlight.useVulkan  = pool.useVulkanSrc;
++    m_zcInFlight.ready      = std::move(ready);
 +    if (auto hlBuf = dynamicPointerCast<IHLBuffer>(BUFFER))
 +        m_zcInFlight.bufferRef = CHLBufferReference{hlBuf};
 +
++    // Keep damage cleared for the region already submitted; any new damage arriving while in flight
++    // will accumulate in m_damage and be pushed after harvestZeroCopy().
++    // Must happen BEFORE doOnReadable(), which executes its callback synchronously when the fence
++    // fd is already signaled.
++    if (vis)
++        m_damage.subtract(*vis);
++    else
++        m_damage.clear();
++    m_stale = !m_damage.empty();
++
 +    if (g_pEventLoopManager) {
-+        const int watchFd = fcntl(ready.get(), F_DUPFD_CLOEXEC, 0);
++        const int watchFd = fcntl(m_zcInFlight.ready.get(), F_DUPFD_CLOEXEC, 0);
 +        if (watchFd >= 0) {
-+            auto alive          = m_alive;
-+            auto dstRef         = deviceContext();
-+            m_zcInFlight.waiter = g_pEventLoopManager->doOnReadable(CFileDescriptor{watchFd}, [this, alive, dstRef]() {
++            auto alive  = m_alive;
++            auto dstRef = deviceContext();
++            auto waiter = g_pEventLoopManager->doOnReadable(CFileDescriptor{watchFd}, [this, alive, dstRef]() {
 +                if (!alive || !alive->load())
 +                    return;
 +                m_zcInFlight.waiter.reset();
@@ -11353,17 +11701,11 @@ index 0000000..b3d29ed
 +                        tryPushZeroCopy();
 +                }
 +            });
++            if (waiter && alive->load() && m_zcInFlight.active)
++                m_zcInFlight.waiter = waiter;
 +        }
 +    }
 +
-+    m_zcInFlight.ready = std::move(ready);
-+    // Keep damage cleared for the region already submitted; any new damage arriving while in flight
-+    // will accumulate in m_damage and be pushed after harvestZeroCopy().
-+    if (vis)
-+        m_damage.subtract(*vis);
-+    else
-+        m_damage.clear();
-+    m_stale = !m_damage.empty();
 +    return true;
 +}
 +
@@ -11372,7 +11714,7 @@ index 0000000..b3d29ed
 +        return false;
 +
 +    if (!m_zcInFlight.ready.isValid()) {
-+        cancelZeroCopyInFlight();
++        cancelZeroCopyInFlight(/*requeueDamage=*/true);
 +        return false;
 +    }
 +
@@ -11380,30 +11722,27 @@ index 0000000..b3d29ed
 +    const int     pollRet = ::poll(&pfd, 1, 0);
 +    if (pollRet < 0 || (pollRet > 0 && (pfd.revents & (POLLERR | POLLNVAL)))) {
 +        LOG(Log::WARN, "CGLForeignTexture: in-flight cross-GPU fence errored (revents=0x{:x}), cancelling", pfd.revents);
-+        cancelZeroCopyInFlight();
-+        invalidate();
++        cancelZeroCopyInFlight(/*requeueDamage=*/true);
 +        return false;
 +    }
 +    if (pollRet == 0) {
 +        if ((std::chrono::steady_clock::now() - m_zcInFlight.startedAt) > std::chrono::milliseconds(500)) {
 +            LOG(Log::WARN, "CGLForeignTexture: in-flight cross-GPU fence timed out (>500ms, possible GPU reset), cancelling");
-+            cancelZeroCopyInFlight();
-+            invalidate();
++            cancelZeroCopyInFlight(/*requeueDamage=*/true);
 +        }
 +        return false; // Source GPU still working — do not make destination GPU wait
 +    }
 +
 +    auto& pool = sharedPoolFor(m_zcInFlight.srcDevID, m_zcInFlight.dstDevID);
 +    if (!pool.active || pool.generation != m_zcInFlight.poolGen || m_zcInFlight.slotIdx >= pool.slots.size()) {
-+        // Pool was resized or torn down while in flight: re-dirty and drop safely.
-+        cancelZeroCopyInFlight();
-+        invalidate();
++        // Pool was resized or torn down while in flight: re-dirty only the in-flight boxes and drop safely.
++        cancelZeroCopyInFlight(/*requeueDamage=*/true);
 +        return false;
 +    }
 +
 +    const auto DSTDEV = deviceContext().lock();
 +    if (!DSTDEV) {
-+        cancelZeroCopyInFlight();
++        cancelZeroCopyInFlight(/*requeueDamage=*/true);
 +        return false;
 +    }
 +
@@ -11426,7 +11765,8 @@ index 0000000..b3d29ed
 +
 +                            const uint64_t tCopy0     = profOn ? PerGpuProf::nowUs() : 0;
 +                            bool           blitFailed = false;
-+                            copied = copyFrom(slot.dstStagingTex, BLIT_FB, m_zcInFlight.boxes, &blitFailed, pool.dstTarget, Vector2D{sc<double>(pool.w), sc<double>(pool.h)});
++                            copied = copyFrom(slot.dstStagingTex, BLIT_FB, m_zcInFlight.boxes, &blitFailed, pool.dstTarget, Vector2D{sc<double>(pool.w), sc<double>(pool.h)},
++                                              m_zcInFlight.sampleSize);
 +                            if (profOn)
 +                                PerGpuProf::state().ftDstCopyUs.add(PerGpuProf::nowUs() - tCopy0);
 +                            if (blitFailed) {
@@ -11449,14 +11789,16 @@ index 0000000..b3d29ed
 +                        /*flushOnExit=*/false) &&
 +        copied && slot.released.isValid();
 +
-+    const uint64_t bytes = m_zcInFlight.bytes;
-+    const bool     blit  = BLIT_FB && pool.blit;
-+    cancelZeroCopyInFlight();
++    const uint64_t bytes     = m_zcInFlight.bytes;
++    const auto     startedAt = m_zcInFlight.startedAt;
++    const bool     blit      = BLIT_FB && pool.blit;
++    cancelZeroCopyInFlight(/*requeueDamage=*/!ok);
 +
-+    if (!ok) {
-+        invalidate();
++    if (!ok)
 +        return false;
-+    }
++
++    const auto totalCopyUs = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - startedAt).count();
++    m_zcCopyCostUs         = std::clamp((m_zcCopyCostUs * 3 + totalCopyUs) / 4, int64_t{1000}, int64_t{6000});
 +
 +    if (profOn) {
 +        const uint64_t dt = PerGpuProf::nowUs() - tDst0;
@@ -11469,10 +11811,10 @@ index 0000000..b3d29ed
 +}
 diff --git a/src/render/gl/GLForeignTexture.hpp b/src/render/gl/GLForeignTexture.hpp
 new file mode 100644
-index 0000000..95f81d1
+index 0000000..b836df7
 --- /dev/null
 +++ b/src/render/gl/GLForeignTexture.hpp
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,127 @@
 +#pragma once
 +
 +#include "GLTexture.hpp"
@@ -11553,6 +11895,7 @@ index 0000000..95f81d1
 +            Hyprutils::OS::CFileDescriptor        ready;
 +            std::vector<CBox>                     boxes;
 +            std::optional<CRegion>                vis;
++            Vector2D                              sampleSize{};
 +            uint64_t                              bytes     = 0;
 +            bool                                  vkSwapped = false;
 +            bool                                  useVulkan = false;
@@ -11561,34 +11904,42 @@ index 0000000..95f81d1
 +            std::chrono::steady_clock::time_point startedAt{};
 +        };
 +
-+        bool                        ensureStorage();
-+        void                        refresh();
-+        bool                        refreshZeroCopy(CGLTexture* source, std::span<const CBox> boxes, bool* outUsedBlit = nullptr, bool* outBusy = nullptr);
-+        bool                        kickZeroCopy(CGLTexture* source, std::span<const CBox> boxes, const std::optional<CRegion>& vis, uint64_t bytes, bool* outBusy = nullptr);
-+        bool                        harvestZeroCopy();
-+        void                        cancelZeroCopyInFlight();
-+        void                        tryPushZeroCopy();
-+        bool                        harvestAsync(uint64_t waitNs = 0);
-+        bool                        kickAsync(CGLTexture* source, std::span<const CBox> boxes, const CRegion& region, uint64_t bytes);
-+        void                        releaseAsyncSlots();
++        bool ensureStorage();
++        void refresh();
++        bool refreshZeroCopy(CGLTexture* source, std::span<const CBox> boxes, const Vector2D& displaySize, bool* outUsedBlit = nullptr, bool* outBusy = nullptr);
++        bool kickZeroCopy(CGLTexture* source, std::span<const CBox> boxes, const std::optional<CRegion>& vis, const Vector2D& displaySize, uint64_t bytes, bool* outBusy = nullptr);
++        bool harvestZeroCopy();
++        void cancelZeroCopyInFlight(bool requeueDamage = false);
++        void tryPushZeroCopy();
++        bool wasRecentlyBound(std::chrono::steady_clock::duration maxAge) const;
++        bool canTryZeroCopy() const;
++        void noteZeroCopyFailed();
++        void resetZeroCopyFailure();
++        bool harvestAsync(uint64_t waitNs = 0);
++        bool kickAsync(CGLTexture* source, std::span<const CBox> boxes, const CRegion& region, uint64_t bytes);
++        void releaseAsyncSlots();
 +
-+        WP<Aquamarine::IBuffer>     m_buffer;
-+        WP<Aquamarine::CDRMBackend> m_owner;
-+        WP<ITexture>                m_source; // without owner: the buffer's texture on the primary GPU
-+        std::vector<uint8_t>        m_pixels;
-+        bool                        m_stale          = true;
-+        bool                        m_filled         = false; // holds a whole copy, so damage alone can be copied
-+        bool                        m_zeroCopyFailed = false;
-+        bool                        m_storageFailed  = false;
-+        bool                        m_clearedOnce    = false;
-+        bool                        m_inRefresh      = false;
-+        CRegion                     m_damage; // changed since the last copy
-+        std::array<SAsyncSlot, 2>   m_asyncSlots;
-+        uint8_t                     m_asyncHead  = 0;
-+        uint8_t                     m_asyncCount = 0;
-+        SP<CEventLoopTimer>         m_asyncHarvestTimer;
-+        SZeroCopyInFlight           m_zcInFlight;
-+        std::shared_ptr<std::atomic<bool>> m_alive = std::make_shared<std::atomic<bool>>(true);
++        WP<Aquamarine::IBuffer>               m_buffer;
++        WP<Aquamarine::CDRMBackend>           m_owner;
++        WP<ITexture>                          m_source; // without owner: the buffer's texture on the primary GPU
++        std::vector<uint8_t>                  m_pixels;
++        bool                                  m_stale             = true;
++        bool                                  m_filled            = false; // holds a whole copy, so damage alone can be copied
++        uint8_t                               m_zeroCopyFailCount = 0;
++        std::chrono::steady_clock::time_point m_zeroCopyRetryAfter{};
++        bool                                  m_storageFailed = false;
++        bool                                  m_clearedOnce   = false;
++        bool                                  m_inRefresh     = false;
++        CRegion                               m_damage; // changed since the last copy
++        std::array<SAsyncSlot, 2>             m_asyncSlots;
++        uint8_t                               m_asyncHead  = 0;
++        uint8_t                               m_asyncCount = 0;
++        SP<CEventLoopTimer>                   m_asyncHarvestTimer;
++        SP<CEventLoopTimer>                   m_zcLatchTimer;
++        int64_t                               m_zcCopyCostUs = 2000;
++        SZeroCopyInFlight                     m_zcInFlight;
++        std::chrono::steady_clock::time_point m_lastBindAt{};
++        std::shared_ptr<std::atomic<bool>>    m_alive = std::make_shared<std::atomic<bool>>(true);
 +    };
 +}
 diff --git a/src/render/gl/GLFramebuffer.cpp b/src/render/gl/GLFramebuffer.cpp
@@ -11759,7 +12110,7 @@ index 4e60431..4c06dec 100644
      };
  }
 diff --git a/src/render/gl/GLTexture.cpp b/src/render/gl/GLTexture.cpp
-index 41a95f9..6811975 100644
+index 41a95f9..c104bec 100644
 --- a/src/render/gl/GLTexture.cpp
 +++ b/src/render/gl/GLTexture.cpp
 @@ -1,14 +1,142 @@
@@ -12063,7 +12414,7 @@ index 41a95f9..6811975 100644
  }
  
  void CGLTexture::bind() {
-@@ -190,6 +416,603 @@ bool CGLTexture::isDMA() {
+@@ -190,6 +416,609 @@ bool CGLTexture::isDMA() {
      return m_eglImage;
  }
  
@@ -12230,7 +12581,7 @@ index 41a95f9..6811975 100644
 +// inside rects (one scissored draw each). Leaves fb bound for drawing and restores the rest of the GL
 +// state it touches.
 +static bool drawTextureQuad(SReadbackScratch& s, GLuint tex, GLuint fb, GLsizei W, GLsizei H, std::span<const SReadbackRect> rects, GLenum texTarget = GL_TEXTURE_2D,
-+                            float uvScaleX = 1.0f, float uvScaleY = 1.0f) {
++                            float uvScaleX = 1.0f, float uvScaleY = 1.0f, bool linearFilter = false) {
 +    const bool EXTERNAL = (texTarget == GL_TEXTURE_EXTERNAL_OES);
 +    ensureReadbackProgram(s, EXTERNAL);
 +    const GLuint PROG         = EXTERNAL ? s.extProg : s.prog;
@@ -12256,8 +12607,9 @@ index 41a95f9..6811975 100644
 +        // never-sampled EGLImages (mpv) default to a mipmapped min filter, which makes them incomplete
 +        glGetTexParameteriv(texTarget, GL_TEXTURE_MIN_FILTER, &prevMinFilter);
 +        glGetTexParameteriv(texTarget, GL_TEXTURE_MAG_FILTER, &prevMagFilter);
-+        glTexParameteri(texTarget, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-+        glTexParameteri(texTarget, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        const GLint filter = linearFilter ? GL_LINEAR : GL_NEAREST;
++        glTexParameteri(texTarget, GL_TEXTURE_MIN_FILTER, filter);
++        glTexParameteri(texTarget, GL_TEXTURE_MAG_FILTER, filter);
 +    }
 +
 +    if (BLEND_WAS)
@@ -12538,9 +12890,11 @@ index 41a95f9..6811975 100644
 +    return ok;
 +}
 +
-+bool CGLTexture::drawTo(GLuint fb, std::span<const CBox> regions) {
-+    const auto W = sc<GLsizei>(m_size.x), H = sc<GLsizei>(m_size.y);
-+    if (!m_texID || !fb || m_target != GL_TEXTURE_2D || W <= 0 || H <= 0)
++bool CGLTexture::drawTo(GLuint fb, std::span<const CBox> regions, const Vector2D& dstSize) {
++    const bool SCALED = dstSize.x > 0.0 && dstSize.y > 0.0 && (dstSize.x != m_size.x || dstSize.y != m_size.y);
++    const auto W      = sc<GLsizei>(SCALED ? dstSize.x : m_size.x);
++    const auto H      = sc<GLsizei>(SCALED ? dstSize.y : m_size.y);
++    if (!m_texID || !fb || (m_target != GL_TEXTURE_2D && m_target != GL_TEXTURE_EXTERNAL_OES) || W <= 0 || H <= 0)
 +        return false;
 +
 +    const auto RECTS = clampRegions(regions, W, H);
@@ -12558,12 +12912,12 @@ index 41a95f9..6811975 100644
 +        ;
 +    }
 +
-+    const bool OK = drawTextureQuad(getReadbackScratch(m_device), m_texID, fb, W, H, RECTS);
++    const bool OK = drawTextureQuad(getReadbackScratch(m_device), m_texID, fb, W, H, RECTS, m_target, 1.0f, 1.0f, SCALED);
 +    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDrawFB);
 +    return OK;
 +}
 +
-+bool CGLTexture::copyFrom(GLuint srcTex, GLuint srcFB, std::span<const CBox> regions, bool* outBlitFailed, GLenum srcTarget, const Vector2D& srcSize) {
++bool CGLTexture::copyFrom(GLuint srcTex, GLuint srcFB, std::span<const CBox> regions, bool* outBlitFailed, GLenum srcTarget, const Vector2D& srcSize, const Vector2D& sampleSize) {
 +    if (outBlitFailed)
 +        *outBlitFailed = false;
 +
@@ -12571,8 +12925,11 @@ index 41a95f9..6811975 100644
 +    if (!m_texID || !srcTex || srcTex == m_texID || m_target != GL_TEXTURE_2D || W <= 0 || H <= 0)
 +        return false;
 +
-+    const float uvScaleX = (srcSize.x > 0.0) ? sc<float>(W / srcSize.x) : 1.0f;
-+    const float uvScaleY = (srcSize.y > 0.0) ? sc<float>(H / srcSize.y) : 1.0f;
++    const bool  SCALED   = sampleSize.x > 0.0 && sampleSize.y > 0.0 && (sampleSize.x != m_size.x || sampleSize.y != m_size.y);
++    const float sampleW  = SCALED ? sc<float>(sampleSize.x) : sc<float>(W);
++    const float sampleH  = SCALED ? sc<float>(sampleSize.y) : sc<float>(H);
++    const float uvScaleX = (srcSize.x > 0.0) ? sc<float>(sampleW / srcSize.x) : 1.0f;
++    const float uvScaleY = (srcSize.y > 0.0) ? sc<float>(sampleH / srcSize.y) : 1.0f;
 +
 +    const auto  RECTS = clampRegions(regions, W, H);
 +    if (RECTS.empty())
@@ -12583,7 +12940,7 @@ index 41a95f9..6811975 100644
 +        return false;
 +
 +    auto&      scratch     = getReadbackScratch(m_device);
-+    const bool USE_BLIT_FB = srcFB && srcTarget == GL_TEXTURE_2D;
++    const bool USE_BLIT_FB = !SCALED && srcFB && srcTarget == GL_TEXTURE_2D;
 +
 +    GLint      prevReadFB = 0, prevDrawFB = 0;
 +    if (USE_BLIT_FB)
@@ -12624,10 +12981,10 @@ index 41a95f9..6811975 100644
 +            while (glGetError() != GL_NO_ERROR) {
 +                ;
 +            }
-+            ok = drawTextureQuad(scratch, srcTex, scratch.writeFB, W, H, RECTS, srcTarget, uvScaleX, uvScaleY);
++            ok = drawTextureQuad(scratch, srcTex, scratch.writeFB, W, H, RECTS, srcTarget, uvScaleX, uvScaleY, SCALED);
 +        }
 +    } else if (ok)
-+        ok = drawTextureQuad(scratch, srcTex, scratch.writeFB, W, H, RECTS, srcTarget, uvScaleX, uvScaleY);
++        ok = drawTextureQuad(scratch, srcTex, scratch.writeFB, W, H, RECTS, srcTarget, uvScaleX, uvScaleY, SCALED);
 +
 +    // keep no reference to this texture in the scratch framebuffer
 +    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, scratch.writeFB);
@@ -12668,7 +13025,7 @@ index 41a95f9..6811975 100644
      switch (pname) {
          case GL_TEXTURE_WRAP_S: return TEXTURE_PAR_WRAP_S;
 diff --git a/src/render/gl/GLTexture.hpp b/src/render/gl/GLTexture.hpp
-index e29966a..eb98259 100644
+index e29966a..af05a13 100644
 --- a/src/render/gl/GLTexture.hpp
 +++ b/src/render/gl/GLTexture.hpp
 @@ -3,9 +3,14 @@
@@ -12686,7 +13043,7 @@ index e29966a..eb98259 100644
      class CGLTexture : public ITexture {
        public:
          using ITexture::ITexture;
-@@ -23,14 +28,73 @@ namespace Render::GL {
+@@ -23,14 +28,76 @@ namespace Render::GL {
  
          void allocate(const Vector2D& size, uint32_t drmFormat = 0) override;
          void update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, const CRegion& damage) override;
@@ -12715,18 +13072,21 @@ index e29966a..eb98259 100644
 +        bool clearTransparent();
 +        bool isRBSwapped() const;
 +
-+        // Draws the texture 1:1 into fb, a framebuffer of the texture's context as big as the texture,
-+        // sampling it (format swizzle applied, any format the GPU can sample). Only the boxes in
-+        // regions when given (each clamped to the texture, one scissored draw per box; none = the
-+        // whole texture). The GL state is left as it was.
-+        bool drawTo(GLuint fb, std::span<const CBox> regions = {});
++        // Draws the texture into fb, a framebuffer of the texture's context (1:1 by default, or
++        // scaled into dstSize when provided), sampling it (format swizzle applied, including
++        // GL_TEXTURE_EXTERNAL_OES). Only the boxes in regions when given (each clamped to the
++        // target size, one scissored draw per box; none = the whole target). The GL state is left
++        // as it was.
++        bool drawTo(GLuint fb, std::span<const CBox> regions = {}, const Vector2D& dstSize = {});
 +
-+        // Copies src, a texture of this texture's context as big as this one, into this texture 1:1
-+        // (row y to row y), on the GPU. Only the boxes in regions when given (none = the whole
-+        // texture). With srcFB (a framebuffer with src attached) a blit, otherwise, or when the blit
-+        // fails (outBlitFailed), by drawing src. The GL state is left as it was.
++        // Copies src, a texture of this texture's context, into this texture (row y to row y), on
++        // the GPU. Only the boxes in regions when given (none = the whole texture). When
++        // sampleSize is provided and differs from m_size, samples [0..sampleSize] of src using
++        // linear filtering (for downscaled cross-GPU staging transfers). With srcFB (and 1:1 size)
++        // a blit, otherwise, or when the blit fails (outBlitFailed), by drawing src. The GL state
++        // is left as it was.
 +        bool copyFrom(GLuint srcTex, GLuint srcFB, std::span<const CBox> regions = {}, bool* outBlitFailed = nullptr, GLenum srcTarget = GL_TEXTURE_2D,
-+                      const Vector2D& srcSize = {});
++                      const Vector2D& srcSize = {}, const Vector2D& sampleSize = {});
 +
 +        // Runs fn with the texture's EGL context (or device's) current, then makes the previous one
 +        // current again. False, without running fn, when that context is gone.
@@ -12762,10 +13122,10 @@ index e29966a..eb98259 100644
              TEXTURE_PAR_WRAP_S = 0,
 diff --git a/src/render/gl/GLVulkanCopy.cpp b/src/render/gl/GLVulkanCopy.cpp
 new file mode 100644
-index 0000000..39553b6
+index 0000000..33450d8
 --- /dev/null
 +++ b/src/render/gl/GLVulkanCopy.cpp
-@@ -0,0 +1,1010 @@
+@@ -0,0 +1,1016 @@
 +#include "GLVulkanCopy.hpp"
 +#include "../OpenGL.hpp"
 +#include "../../debug/log/Logger.hpp"
@@ -12844,15 +13204,16 @@ index 0000000..39553b6
 +    }
 +
 +    struct SCachedSrcImage {
-+        uint64_t       ino      = 0;
-+        uint32_t       w        = 0;
-+        uint32_t       h        = 0;
-+        VkFormat       fmt      = VK_FORMAT_UNDEFINED;
-+        uint64_t       modifier = 0;
-+        uint32_t       stride   = 0;
-+        uint32_t       offset   = 0;
-+        VkImage        img      = VK_NULL_HANDLE;
-+        VkDeviceMemory mem      = VK_NULL_HANDLE;
++        uint64_t       ino         = 0;
++        uint32_t       w           = 0;
++        uint32_t       h           = 0;
++        VkFormat       fmt         = VK_FORMAT_UNDEFINED;
++        uint64_t       modifier    = 0;
++        uint32_t       stride      = 0;
++        uint32_t       offset      = 0;
++        VkImage        img         = VK_NULL_HANDLE;
++        VkDeviceMemory mem         = VK_NULL_HANDLE;
++        uint64_t       lastUsedSeq = 0;
 +    };
 +
 +    struct SVkSlot {
@@ -12891,6 +13252,7 @@ index 0000000..39553b6
 +
 +        std::array<SVkSlot, 3>       slots;
 +        std::vector<SCachedSrcImage> srcCache;
++        uint64_t                     srcCacheSeq = 0;
 +
 +        // Device-level procs
 +        PFN_vkDestroyDevice               destroyDevice          = nullptr;
@@ -13446,14 +13808,16 @@ index 0000000..39553b6
 +    VkDeviceMemory srcMem    = VK_NULL_HANDLE;
 +    bool           srcCached = false;
 +
++    ++st.srcCacheSeq;
 +    if (srcIno != 0) {
 +        for (size_t i = 0; i < st.srcCache.size(); ++i) {
-+            const auto& e = st.srcCache[i];
++            auto& e = st.srcCache[i];
 +            if (e.ino == srcIno && e.w == W && e.h == H && e.fmt == vkFmt && e.modifier == srcAttrs.modifier && e.stride == srcAttrs.strides[0] &&
 +                e.offset == srcAttrs.offsets[0]) {
-+                srcImg    = e.img;
-+                srcMem    = e.mem;
-+                srcCached = true;
++                srcImg        = e.img;
++                srcMem        = e.mem;
++                e.lastUsedSeq = st.srcCacheSeq;
++                srcCached     = true;
 +                if (i + 1 < st.srcCache.size()) {
 +                    auto hit = e;
 +                    st.srcCache.erase(st.srcCache.begin() + sc<std::ptrdiff_t>(i));
@@ -13548,11 +13912,12 @@ index 0000000..39553b6
 +        }
 +
 +        if (srcIno != 0) {
-+            // Keep at most 6 cached VkImages (enough for a 3-4 buffer swapchain) and immediately
-+            // evict any non-in-flight entries from older resize dimensions so resizing doesn't
-+            // leave hundreds of MB pinned on the eGPU.
-+            constexpr size_t MAX_SRC_CACHE = 6;
-+            auto             isInUse       = [&](VkImage img) {
++            // Keep up to 12 cached VkImages (2-3 concurrent 3-4 buffer swapchains of different sizes).
++            // Only age out entries of other dimensions after 32 copies of non-use so resizing doesn't
++            // pin stale VRAM while two active windows of different sizes never thrash each other.
++            constexpr size_t   MAX_SRC_CACHE = 12;
++            constexpr uint64_t STALE_DIM_AGE = 32;
++            auto               isInUse       = [&](VkImage img) {
 +                for (const auto& sl : st.slots) {
 +                    if (sl.inFlight && sl.inFlightSrcImg == img)
 +                        return true;
@@ -13561,7 +13926,7 @@ index 0000000..39553b6
 +            };
 +
 +            std::erase_if(st.srcCache, [&](const SCachedSrcImage& entry) {
-+                if ((entry.w != W || entry.h != H) && !isInUse(entry.img)) {
++                if ((entry.w != W || entry.h != H) && (st.srcCacheSeq - entry.lastUsedSeq) > STALE_DIM_AGE && !isInUse(entry.img)) {
 +                    st.destroyImage(st.device, entry.img, nullptr);
 +                    st.freeMemory(st.device, entry.mem, nullptr);
 +                    return true;
@@ -13585,15 +13950,16 @@ index 0000000..39553b6
 +            }
 +            if (st.srcCache.size() < MAX_SRC_CACHE) {
 +                st.srcCache.push_back(SCachedSrcImage{
-+                    .ino      = srcIno,
-+                    .w        = W,
-+                    .h        = H,
-+                    .fmt      = vkFmt,
-+                    .modifier = srcAttrs.modifier,
-+                    .stride   = srcAttrs.strides[0],
-+                    .offset   = srcAttrs.offsets[0],
-+                    .img      = srcImg,
-+                    .mem      = srcMem,
++                    .ino         = srcIno,
++                    .w           = W,
++                    .h           = H,
++                    .fmt         = vkFmt,
++                    .modifier    = srcAttrs.modifier,
++                    .stride      = srcAttrs.strides[0],
++                    .offset      = srcAttrs.offsets[0],
++                    .img         = srcImg,
++                    .mem         = srcMem,
++                    .lastUsedSeq = st.srcCacheSeq,
 +                });
 +                srcCached = true;
 +            }
