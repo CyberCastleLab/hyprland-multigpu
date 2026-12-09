@@ -1164,7 +1164,7 @@
       <div class="brand-title"><span class="brand-dot"></span> Hyprland Multi-GPU</div>
       <button class="theme-btn" onclick="toggleTheme()" title="Toggle light/dark theme">◐</button>
     </div>
-    <div class="brand-sub">Hyprland 0.57.2 @ 73e4f27<br>Aquamarine 0.16.0 @ c68948e</div>
+    <div class="brand-sub">Hyprland 0.57.2 @ c0b1922<br>Aquamarine 0.16.0 @ c68948e</div>
   </div>
 
   <div class="search-box">
@@ -1206,7 +1206,7 @@
     <div class="hero">
       <div class="hero-badges">
         <span class="badge b-green">P0–P3 Validated</span>
-        <span class="badge b-cyan">Hyprland 73e4f27</span>
+        <span class="badge b-cyan">Hyprland c0b1922</span>
         <span class="badge b-violet">Aquamarine c68948e (9 files)</span>
         <span class="badge b-amber">BSD-3-Clause</span>
       </div>
@@ -1935,6 +1935,15 @@
               <td class="num">726/177 MB/s</td>
               <td class="num good"><strong>13.9%</strong></td>
             </tr>
+            <tr>
+              <td class="mono"><strong>c0b1922 [mpv 4K×2 + DS] (Vulkan Video + HW cursor fix)</strong></td>
+              <td class="num good"><strong>0 (DS) / 1 (2×4K)</strong></td>
+              <td class="num good"><strong>0</strong></td>
+              <td class="num good"><strong>0</strong></td>
+              <td class="num good"><strong>0.0 ms</strong></td>
+              <td class="num good"><strong>17/2 MB/s</strong></td>
+              <td class="num good"><strong>0 drops</strong></td>
+            </tr>
           </tbody>
         </table>
       </div>
@@ -2273,6 +2282,18 @@ rm -f /tmp/hypr-pergpu-disable</pre>
       </details>
 
       <details class="faq">
+        <summary><code>mpv</code> freezes ("Wait or Terminate") on workspace switch or drops frames with 2+ 4K videos on RTX 4090</summary>
+        <div class="faq-body">
+          Two separate NVIDIA driver quirks affect <code>mpv</code> on an eGPU:
+          <ul>
+            <li><strong>Hidden-workspace ANR:</strong> <code>--vo=gpu --gpu-api=opengl</code> uses <code>egl-wayland2</code>, where <code>eglSwapBuffers</code> can block the Wayland event loop when the window is hidden on another workspace (no <code>wl_surface.frame</code>), causing Hyprland's <code>xdg_wm_base.ping</code> to time out.</li>
+            <li><strong>NVDEC P8 clock lock under Vulkan:</strong> <code>--gpu-api=vulkan --hwdec=nvdec</code> (CUDA interop) leaves the RTX 4090 stuck in <code>P8</code> (1185 MHz video clock, 74 W), saturating <code>dec = 100%</code> and dropping 30+ frames with 2× 4K videos.</li>
+          </ul>
+          <strong>Fix:</strong> Use native Vulkan Video on the 4090 with explicit ICD selection (<code>VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json</code>) and <code>--vo=gpu-next --gpu-api=vulkan --hwdec=vulkan,nvdec</code>. The 4090 boosts to <code>P0</code> (2085 MHz video clock), playing <strong>2× 4K videos simultaneously with 0 dropped frames</strong> and Direct Scanout active in fullscreen (<code>dt = 8.4/8.4/8.4/8.4 ms</code>, <code>0</code> missed in <code>96de589</code> / <code>c0b1922</code>). In <code>c0b1922</code>, dragging windows across monitor borders also skips cross-GPU copies during <code>MBIND_MOVE</code> and backs off failed synchronous <code>readBuffer()</code> fallbacks for 2 s.
+        </div>
+      </details>
+
+      <details class="faq">
         <summary>A new build crashes on login — how does automatic rollback work?</summary>
         <div class="faq-body">
           <code>teste/sessao-multigpu.sh</code> tracks consecutive crashes under 30 seconds in
@@ -2410,7 +2431,7 @@ rm -f /tmp/hypr-pergpu-disable</pre>
     </section>
 
     <footer class="wiki-footer">
-      <span>Hyprland Multi-GPU Engineering Wiki · <code>73e4f27</code> / <code>c68948e</code> · BSD-3-Clause</span>
+      <span>Hyprland Multi-GPU Engineering Wiki · <code>c0b1922</code> / <code>c68948e</code> · BSD-3-Clause</span>
       <span><a href="https://github.com/CyberCastleLab/hyprland-multigpu" target="_blank" rel="noopener">GitHub Repository ↗</a></span>
     </footer>
   </main>
