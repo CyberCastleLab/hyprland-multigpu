@@ -1757,7 +1757,7 @@ index 7c76e17..6b2d0aa 100644
              return;
          onSyncFired();
 diff --git a/src/output/MonitorFrameScheduler.hpp b/src/output/MonitorFrameScheduler.hpp
-index 11c130a..732311a 100644
+index 11c130a..2aa4b39 100644
 --- a/src/output/MonitorFrameScheduler.hpp
 +++ b/src/output/MonitorFrameScheduler.hpp
 @@ -1,9 +1,16 @@
@@ -1785,7 +1785,7 @@ index 11c130a..732311a 100644
  
          CMonitorFrameScheduler(const CMonitorFrameScheduler&)            = delete;
          CMonitorFrameScheduler(CMonitorFrameScheduler&&)                 = delete;
-@@ -18,17 +26,67 @@ namespace Monitor {
+@@ -18,17 +26,70 @@ namespace Monitor {
          CMonitorFrameScheduler& operator=(CMonitorFrameScheduler&&)      = delete;
  
          void                    onSyncFired();
@@ -1799,6 +1799,9 @@ index 11c130a..732311a 100644
 +        bool                    isLateLatchActive(const PHLMONITOR& mon, std::chrono::steady_clock::time_point now) const;
 +        int64_t                 p98CostUs() const {
 +            return m_frameCostQ98Us;
++        }
++        std::chrono::steady_clock::time_point lastPresent() const {
++            return m_lastPresent;
 +        }
 +        std::chrono::steady_clock::time_point nextVblankDeadline(std::chrono::steady_clock::time_point now) const;
  
@@ -2462,7 +2465,7 @@ index b4ab204..ccad15c 100644
      if (!m_resources.empty())
          armTimer();
 diff --git a/src/pointer/PointerManager.cpp b/src/pointer/PointerManager.cpp
-index 54eb8cb..7ed3eb8 100644
+index 54eb8cb..8e6f28c 100644
 --- a/src/pointer/PointerManager.cpp
 +++ b/src/pointer/PointerManager.cpp
 @@ -1,4 +1,5 @@
@@ -2731,11 +2734,11 @@ index 54eb8cb..7ed3eb8 100644
  
 -    const auto CURSORPOS = getCursorPosForMonitor(state->monitor.lock());
 -    state->monitor->m_output->moveCursor(CURSORPOS, state->monitor->shouldSkipScheduleFrameOnMouseEvent());
--
--    auto texture = cursorTextureForImage(cursorImageForMonitor(state->monitor.lock()));
 +    const auto MONITOR   = state->monitor.lock();
 +    const auto CURSORPOS = getCursorPosForMonitor(MONITOR);
  
+-    auto texture = cursorTextureForImage(cursorImageForMonitor(state->monitor.lock()));
+-
 -    if (!texture) {
 -        LOG(Log::TRACE, "[pointer] no texture for hw cursor -> hiding");
 -        setHWCursorBuffer(state, nullptr);
@@ -2868,7 +2871,7 @@ index 54eb8cb..7ed3eb8 100644
          // We do not set the format (unless shm). If it's unset (DRM_FORMAT_INVALID) then the swapchain will pick for us,
          // but if it's set, we don't wanna change it.
          if (shouldUseCpuBuffer)
-@@ -600,81 +748,192 @@ SP<Aquamarine::IBuffer> CPointerManager::renderHWCursorBuffer(SP<CPointerManager
+@@ -600,103 +748,296 @@ SP<Aquamarine::IBuffer> CPointerManager::renderHWCursorBuffer(SP<CPointerManager
              LOG(Log::TRACE, "Failed to reconfigure cursor swapchain");
              return nullptr;
          }
@@ -3066,21 +3069,7 @@ index 54eb8cb..7ed3eb8 100644
          }
  
 -        // then, we just yeet it into the dumb buffer
-+        // Only copy/swap pixels if we need RB flip or tight packing for Cairo.
-+        uint8_t* cairoSrcPtr    = nullptr;
-+        uint32_t cairoSrcStride = srcStride;
-+        if (flipRB) {
-+            texDataOwned.assign(srcPtr, srcPtr + srcLen);
-+            for (size_t y = 0; y < texH; ++y) {
-+                uint8_t* row = texDataOwned.data() + y * srcStride;
-+                for (size_t x = 0; x < texW; ++x)
-+                    std::swap(row[x * 4], row[x * 4 + 2]); // little-endian
-+            }
-+            cairoSrcPtr = texDataOwned.data();
-+        } else {
-+            cairoSrcPtr = const_cast<uint8_t*>(srcPtr);
-+        }
- 
+-
 +        // then, we just yeet it into the dumb buffer (writing only dirty rows across TB3)
          const auto DMABUF      = buf->dmabuf();
          auto [data, fmt, size] = buf->beginDataPtr(0);
@@ -3088,52 +3077,117 @@ index 54eb8cb..7ed3eb8 100644
 +            LOG(Log::TRACE, "renderHWCursorBuffer: cursor buffer not CPU-mappable, falling back");
 +            return nullptr;
 +        }
++
++        const uint32_t dstW         = sc<uint32_t>(DMABUF.size.x);
++        const uint32_t dstH         = sc<uint32_t>(DMABUF.size.y);
++        const size_t   dstStride    = (DMABUF.strides[0] > 0) ? sc<size_t>(DMABUF.strides[0]) : sc<size_t>(dstW) * 4;
++        const Vector2D outSize      = image.outputSize(state->monitor->m_scale);
++        const bool     identity1to1 = (transform == WL_OUTPUT_TRANSFORM_NORMAL) && (outSize == texSize) && (texW <= dstW) && (texH <= dstH);
++        uint32_t       copyRows     = 0;
++
++        if (identity1to1) {
++            // Zero-Cairo fast path (1:1 normal transform, e.g. 4K scale=1): write pixels straight
++            // into the dumb buffer with inline RB swap if needed and zero-pad only unused columns/rows.
++            copyRows                  = texH;
++            const size_t copyRowBytes = sc<size_t>(texW) * 4;
++            const size_t padRowBytes  = (dstStride > copyRowBytes) ? (dstStride - copyRowBytes) : 0;
++            for (uint32_t y = 0; y < texH; ++y) {
++                const uint8_t* srcRow = srcPtr + sc<size_t>(y) * srcStride;
++                uint8_t*       dstRow = data + sc<size_t>(y) * dstStride;
++                if (flipRB) {
++                    for (uint32_t x = 0; x < texW; ++x) {
++                        dstRow[x * 4 + 0] = srcRow[x * 4 + 2];
++                        dstRow[x * 4 + 1] = srcRow[x * 4 + 1];
++                        dstRow[x * 4 + 2] = srcRow[x * 4 + 0];
++                        dstRow[x * 4 + 3] = srcRow[x * 4 + 3];
++                    }
++                } else {
++                    memcpy(dstRow, srcRow, copyRowBytes);
++                }
++                if (padRowBytes > 0)
++                    memset(dstRow + copyRowBytes, 0, padRowBytes);
++            }
++            if (prevDirtyRows > copyRows) {
++                const uint32_t clearEnd = std::min(prevDirtyRows, dstH);
++                memset(data + sc<size_t>(copyRows) * dstStride, 0, sc<size_t>(clearEnd - copyRows) * dstStride);
++            }
++        } else {
++            // Only copy/swap pixels if we need RB flip for Cairo.
++            uint8_t* cairoSrcPtr    = nullptr;
++            uint32_t cairoSrcStride = srcStride;
++            if (flipRB) {
++                texDataOwned.assign(srcPtr, srcPtr + srcLen);
++                for (size_t y = 0; y < texH; ++y) {
++                    uint8_t* row = texDataOwned.data() + y * srcStride;
++                    for (size_t x = 0; x < texW; ++x)
++                        std::swap(row[x * 4], row[x * 4 + 2]); // little-endian
++                }
++                cairoSrcPtr = texDataOwned.data();
++            } else {
++                cairoSrcPtr = const_cast<uint8_t*>(srcPtr);
++            }
  
-         auto CAIROSURFACE     = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, DMABUF.size.x, DMABUF.size.y);
+-        auto CAIROSURFACE     = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, DMABUF.size.x, DMABUF.size.y);
 -        auto CAIRODATASURFACE = cairo_image_surface_create_for_data(texData.data(), CAIRO_FORMAT_ARGB32, texture->m_size.x, texture->m_size.y, texture->m_size.x * 4);
-+        auto CAIRODATASURFACE = cairo_image_surface_create_for_data(cairoSrcPtr, CAIRO_FORMAT_ARGB32, texW, texH, sc<int>(cairoSrcStride));
++            auto CAIROSURFACE     = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, DMABUF.size.x, DMABUF.size.y);
++            auto CAIRODATASURFACE = cairo_image_surface_create_for_data(cairoSrcPtr, CAIRO_FORMAT_ARGB32, texW, texH, sc<int>(cairoSrcStride));
  
-         auto CAIRO = cairo_create(CAIROSURFACE);
+-        auto CAIRO = cairo_create(CAIROSURFACE);
++            auto CAIRO = cairo_create(CAIROSURFACE);
  
-         cairo_set_operator(CAIRO, CAIRO_OPERATOR_SOURCE);
-         cairo_set_source_rgba(CAIRO, 0, 0, 0, 0);
+-        cairo_set_operator(CAIRO, CAIRO_OPERATOR_SOURCE);
+-        cairo_set_source_rgba(CAIRO, 0, 0, 0, 0);
 -        cairo_rectangle(CAIRO, 0, 0, texture->m_size.x, texture->m_size.y);
-+        cairo_rectangle(CAIRO, 0, 0, texW, texH);
-         cairo_fill(CAIRO);
+-        cairo_fill(CAIRO);
++            cairo_set_operator(CAIRO, CAIRO_OPERATOR_SOURCE);
++            cairo_set_source_rgba(CAIRO, 0, 0, 0, 0);
++            cairo_rectangle(CAIRO, 0, 0, texW, texH);
++            cairo_fill(CAIRO);
  
-         const auto PATTERNPRE = cairo_pattern_create_for_surface(CAIRODATASURFACE);
-         cairo_pattern_set_filter(PATTERNPRE, CAIRO_FILTER_BILINEAR);
+-        const auto PATTERNPRE = cairo_pattern_create_for_surface(CAIRODATASURFACE);
+-        cairo_pattern_set_filter(PATTERNPRE, CAIRO_FILTER_BILINEAR);
 -        const auto matrixPre = image.cairoMatrix(texture->m_size, state->monitor->m_scale, state->monitor->m_transform, DMABUF.size);
-+        const auto matrixPre = image.cairoMatrix(texSize, state->monitor->m_scale, state->monitor->m_transform, DMABUF.size);
++            const auto PATTERNPRE = cairo_pattern_create_for_surface(CAIRODATASURFACE);
++            cairo_pattern_set_filter(PATTERNPRE, CAIRO_FILTER_BILINEAR);
++            const auto matrixPre = image.cairoMatrix(texSize, state->monitor->m_scale, state->monitor->m_transform, DMABUF.size);
  
-         cairo_pattern_set_matrix(PATTERNPRE, &matrixPre);
-         cairo_set_source(CAIRO, PATTERNPRE);
-@@ -684,7 +943,23 @@ SP<Aquamarine::IBuffer> CPointerManager::renderHWCursorBuffer(SP<CPointerManager
+-        cairo_pattern_set_matrix(PATTERNPRE, &matrixPre);
+-        cairo_set_source(CAIRO, PATTERNPRE);
+-        cairo_paint(CAIRO);
++            cairo_pattern_set_matrix(PATTERNPRE, &matrixPre);
++            cairo_set_source(CAIRO, PATTERNPRE);
++            cairo_paint(CAIRO);
  
-         cairo_pattern_destroy(PATTERNPRE);
+-        cairo_surface_flush(CAIROSURFACE);
++            cairo_surface_flush(CAIROSURFACE);
+ 
+-        cairo_pattern_destroy(PATTERNPRE);
++            cairo_pattern_destroy(PATTERNPRE);
  
 -        memcpy(data, cairo_image_surface_get_data(CAIROSURFACE), sc<size_t>(cairo_image_surface_get_height(CAIROSURFACE)) * cairo_image_surface_get_stride(CAIROSURFACE));
-+        const uint32_t dstH        = sc<uint32_t>(DMABUF.size.y);
-+        const size_t   cairoStride = sc<size_t>(cairo_image_surface_get_stride(CAIROSURFACE));
-+        const size_t   dstStride   = (DMABUF.strides[0] > 0) ? sc<size_t>(DMABUF.strides[0]) : cairoStride;
-+        const uint32_t copyRows    = (transform == WL_OUTPUT_TRANSFORM_NORMAL) ? std::min<uint32_t>(dstH, sc<uint32_t>(std::ceil(cursorSize.y)) + 2) : dstH;
-+        const uint8_t* cairoData   = cairo_image_surface_get_data(CAIROSURFACE);
++            const size_t   cairoStride = sc<size_t>(cairo_image_surface_get_stride(CAIROSURFACE));
++            const uint8_t* cairoData   = cairo_image_surface_get_data(CAIROSURFACE);
++            copyRows                   = (transform == WL_OUTPUT_TRANSFORM_NORMAL) ? std::min<uint32_t>(dstH, sc<uint32_t>(std::ceil(cursorSize.y)) + 2) : dstH;
 +
-+        if (cairoStride == dstStride) {
-+            memcpy(data, cairoData, sc<size_t>(copyRows) * dstStride);
-+        } else {
-+            const size_t rowBytes = std::min(cairoStride, dstStride);
-+            for (uint32_t y = 0; y < copyRows; ++y)
-+                memcpy(data + sc<size_t>(y) * dstStride, cairoData + sc<size_t>(y) * cairoStride, rowBytes);
-+        }
-+        if (prevDirtyRows > copyRows) {
-+            const uint32_t clearEnd = std::min(prevDirtyRows, dstH);
-+            memset(data + sc<size_t>(copyRows) * dstStride, 0, sc<size_t>(clearEnd - copyRows) * dstStride);
-+        }
++            if (cairoStride == dstStride) {
++                memcpy(data, cairoData, sc<size_t>(copyRows) * dstStride);
++            } else {
++                const size_t rowBytes = std::min(cairoStride, dstStride);
++                for (uint32_t y = 0; y < copyRows; ++y)
++                    memcpy(data + sc<size_t>(y) * dstStride, cairoData + sc<size_t>(y) * cairoStride, rowBytes);
++            }
++            if (prevDirtyRows > copyRows) {
++                const uint32_t clearEnd = std::min(prevDirtyRows, dstH);
++                memset(data + sc<size_t>(copyRows) * dstStride, 0, sc<size_t>(clearEnd - copyRows) * dstStride);
++            }
  
-         cairo_destroy(CAIRO);
-         cairo_surface_destroy(CAIROSURFACE);
-@@ -692,11 +967,44 @@ SP<Aquamarine::IBuffer> CPointerManager::renderHWCursorBuffer(SP<CPointerManager
+-        cairo_destroy(CAIRO);
+-        cairo_surface_destroy(CAIROSURFACE);
+-        cairo_surface_destroy(CAIRODATASURFACE);
++            cairo_destroy(CAIRO);
++            cairo_surface_destroy(CAIROSURFACE);
++            cairo_surface_destroy(CAIRODATASURFACE);
++        }
  
          buf->endDataPtr();
  
@@ -3178,7 +3232,7 @@ index 54eb8cb..7ed3eb8 100644
          LOG(Log::TRACE, "Failed to create cursor RB with format {}, mod {}", buf->dmabuf().format, buf->dmabuf().modifier);
          return nullptr;
      }
-@@ -758,7 +1066,7 @@ void CPointerManager::renderSoftwareCursorsFor(Render::CRenderContext& ctx, PHLM
+@@ -758,7 +1099,7 @@ void CPointerManager::renderSoftwareCursorsFor(Render::CRenderContext& ctx, PHLM
      if (box.intersection(CBox{{}, {pMonitor->m_size}}).empty())
          return;
  
@@ -3187,7 +3241,7 @@ index 54eb8cb..7ed3eb8 100644
      if (!texture)
          return;
  
-@@ -1038,6 +1346,12 @@ void CPointerManager::onMonitorLayoutChange() {
+@@ -1038,6 +1379,12 @@ void CPointerManager::onMonitorLayoutChange() {
  
      damageIfSoftware();
  
@@ -3200,7 +3254,7 @@ index 54eb8cb..7ed3eb8 100644
      m_pointerPos = closestValid(m_pointerPos);
      updateCursorBackend();
      recheckEnteredOutputs();
-@@ -1058,14 +1372,31 @@ CPointerManager::SCursorImageData& CPointerManager::cursorImageForMonitor(PHLMON
+@@ -1058,14 +1405,31 @@ CPointerManager::SCursorImageData& CPointerManager::cursorImageForMonitor(PHLMON
      return IMAGE == m_cursorImages.end() ? m_currentCursorImage : *IMAGE;
  }
  
@@ -6636,7 +6690,7 @@ index ac00f5b..c3f3976 100644
          friend class CHyprOpenGLImpl;
      };
 diff --git a/src/render/OpenGL.cpp b/src/render/OpenGL.cpp
-index cb2801c..f32b45b 100644
+index cb2801c..f5aed07 100644
 --- a/src/render/OpenGL.cpp
 +++ b/src/render/OpenGL.cpp
 @@ -8,6 +8,8 @@
@@ -6648,7 +6702,15 @@ index cb2801c..f32b45b 100644
  #include "OpenGL.hpp"
  #include "../desktop/view/window/WindowPresentation.hpp"
  #include "Renderer.hpp"
-@@ -61,6 +63,9 @@
+@@ -36,6 +38,7 @@
+ #include "../event/EventBus.hpp"
+ #include "../managers/screenshare/ScreenshareManager.hpp"
+ #include "../notification/NotificationOverlay.hpp"
++#include "../output/MonitorFrameScheduler.hpp"
+ #include "../state/MonitorState.hpp"
+ #include "errorOverlay/Overlay.hpp"
+ #include "helpers/Color.hpp"
+@@ -61,6 +64,9 @@
  #include "Texture.hpp"
  #include "gl/GLFramebuffer.hpp"
  #include "gl/GLTexture.hpp"
@@ -6658,7 +6720,7 @@ index cb2801c..f32b45b 100644
  
  using namespace Hyprutils::OS;
  using namespace NColorManagement;
-@@ -120,186 +125,37 @@ static void eglLog(EGLenum error, const char* command, EGLint type, EGLLabelKHR
+@@ -120,186 +126,37 @@ static void eglLog(EGLenum error, const char* command, EGLint type, EGLLabelKHR
      LOG(eglLogToLevel(type), "[EGL] Command {} errored out with {} (0x{}): {}", command, eglErrorToString(error), error, msg);
  }
  
@@ -6862,7 +6924,7 @@ index cb2801c..f32b45b 100644
  
      loadGLProc(&m_proc.glEGLImageTargetRenderbufferStorageOES, "glEGLImageTargetRenderbufferStorageOES");
      loadGLProc(&m_proc.eglCreateImageKHR, "eglCreateImageKHR");
-@@ -337,68 +193,16 @@ CHyprOpenGLImpl::CHyprOpenGLImpl() : m_drmFD(g_pCompositor->m_drmRenderNode.fd >
+@@ -337,68 +194,16 @@ CHyprOpenGLImpl::CHyprOpenGLImpl() : m_drmFD(g_pCompositor->m_drmRenderNode.fd >
  
      RASSERT(eglBindAPI(EGL_OPENGL_ES_API) != EGL_FALSE, "Couldn't bind to EGL's opengl ES API. This means your gpu driver f'd up. This is not a hyprland issue.");
  
@@ -6939,7 +7001,7 @@ index cb2801c..f32b45b 100644
  
  #ifdef USE_TRACY_GPU
  
-@@ -410,8 +214,6 @@ CHyprOpenGLImpl::CHyprOpenGLImpl() : m_drmFD(g_pCompositor->m_drmRenderNode.fd >
+@@ -410,8 +215,6 @@ CHyprOpenGLImpl::CHyprOpenGLImpl() : m_drmFD(g_pCompositor->m_drmRenderNode.fd >
  
      TRACY_GPU_CONTEXT;
  
@@ -6948,7 +7010,7 @@ index cb2801c..f32b45b 100644
      RASSERT(eglMakeCurrent(m_eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT), "Couldn't unset current EGL!");
  
      static auto addLastPressToHistory = [this](const Vector2D& pos, bool killing, bool touch) {
-@@ -454,260 +256,466 @@ CHyprOpenGLImpl::CHyprOpenGLImpl() : m_drmFD(g_pCompositor->m_drmRenderNode.fd >
+@@ -454,260 +257,466 @@ CHyprOpenGLImpl::CHyprOpenGLImpl() : m_drmFD(g_pCompositor->m_drmRenderNode.fd >
          addLastPressToHistory(TOUCH_COORDS, g_pInputManager->getClickMode() == CLICKMODE_KILL, true);
      });
  
@@ -7596,7 +7658,7 @@ index cb2801c..f32b45b 100644
  
      ctx.m_data.transformDamage = false;
      ctx.m_data.damage.set(damage);
-@@ -720,38 +728,29 @@ void CHyprOpenGLImpl::beginSimple(CRenderContext& ctx, PHLMONITOR pMonitor, cons
+@@ -720,38 +729,29 @@ void CHyprOpenGLImpl::beginSimple(CRenderContext& ctx, PHLMONITOR pMonitor, cons
  
      ctx.m_data.mainFB = ctx.m_data.currentFB;
      ctx.m_data.outFB  = FBO;
@@ -7642,7 +7704,7 @@ index cb2801c..f32b45b 100644
  
      ctx.m_data.transformDamage = false;
      ctx.m_data.damage.set(damage_);
-@@ -763,7 +762,8 @@ bool CHyprOpenGLImpl::begin(CRenderContext& ctx, PHLMONITOR pMonitor, const CReg
+@@ -763,7 +763,8 @@ bool CHyprOpenGLImpl::begin(CRenderContext& ctx, PHLMONITOR pMonitor, const CReg
          g_pHyprRenderer->m_reloadScreenShader = false;
          static auto PSHADER                   = CConfigValue<std::string>("decoration:screen_shader");
          applyScreenShader(*PSHADER);
@@ -7652,7 +7714,7 @@ index cb2801c..f32b45b 100644
  
      const auto workBuffer = g_pHyprRenderer->getWorkBuffer(ctx);
      if (!workBuffer)
-@@ -839,12 +839,12 @@ void CHyprOpenGLImpl::end(CRenderContext& ctx) {
+@@ -839,12 +840,12 @@ void CHyprOpenGLImpl::end(CRenderContext& ctx) {
  
              blend(false);
  
@@ -7670,7 +7732,7 @@ index cb2801c..f32b45b 100644
              std::array<NColorManagement::PImageDescription, 2> savedDescriptions;
              size_t                                             postProcessCount = 0;
              bool                                               finalCMComplete  = false;
-@@ -986,39 +986,78 @@ const std::array<std::string, SH_FRAG_LAST> FRAG_SHADERS = {
+@@ -986,39 +987,78 @@ const std::array<std::string, SH_FRAG_LAST> FRAG_SHADERS = {
  };
  
  bool CHyprOpenGLImpl::initShaders(const std::string& path) {
@@ -7757,7 +7819,7 @@ index cb2801c..f32b45b 100644
  
      if (path.empty() || path == STRVAL_EMPTY)
          return;
-@@ -1027,39 +1066,47 @@ void CHyprOpenGLImpl::applyScreenShader(const std::string& path) {
+@@ -1027,39 +1067,47 @@ void CHyprOpenGLImpl::applyScreenShader(const std::string& path) {
  
      std::error_code ec;
      if (!std::filesystem::is_regular_file(absPath, ec)) {
@@ -7817,7 +7879,7 @@ index cb2801c..f32b45b 100644
              return;
  
          // The screen shader uses the uniform
-@@ -1092,11 +1139,11 @@ void CHyprOpenGLImpl::blend(bool enabled) {
+@@ -1092,11 +1140,11 @@ void CHyprOpenGLImpl::blend(bool enabled) {
      } else
          setCapStatus(GL_BLEND, false);
  
@@ -7831,7 +7893,7 @@ index cb2801c..f32b45b 100644
  }
  
  void CHyprOpenGLImpl::disableScissor() {
-@@ -1107,28 +1154,18 @@ void CHyprOpenGLImpl::scissor(CRenderContext& ctx, const CBox& originalBox, bool
+@@ -1107,28 +1155,18 @@ void CHyprOpenGLImpl::scissor(CRenderContext& ctx, const CBox& originalBox, bool
      auto& m_renderData = ctx.m_data;
      RASSERT(m_renderData.pMonitor, "Tried to scissor without begin()!");
  
@@ -7863,7 +7925,7 @@ index cb2801c..f32b45b 100644
      setCapStatus(GL_SCISSOR_TEST, true);
  }
  
-@@ -1356,8 +1393,9 @@ WP<CShader> CHyprOpenGLImpl::renderScreenShaderInternal(CRenderContext& ctx) {
+@@ -1356,8 +1394,9 @@ WP<CShader> CHyprOpenGLImpl::renderScreenShaderInternal(CRenderContext& ctx) {
  
      auto&             m_renderData = ctx.m_data;
  
@@ -7875,7 +7937,25 @@ index cb2801c..f32b45b 100644
  
      shader = useShader(shader);
  
-@@ -2057,7 +2095,7 @@ void CHyprOpenGLImpl::renderBorder(CRenderContext& ctx, const CBox& box, const C
+@@ -1899,6 +1938,8 @@ void CHyprOpenGLImpl::renderTextureWithBlurInternal(CRenderContext& ctx, SP<ITex
+             glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+ 
+             glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
++            if (m_activeDevice)
++                m_activeDevice->setColorMaskEnabled(false);
+ 
+             renderTexture(ctx, tex, box,
+                           STextureRenderData{
+@@ -1919,6 +1960,8 @@ void CHyprOpenGLImpl::renderTextureWithBlurInternal(CRenderContext& ctx, SP<ITex
+                           }); // discard opaque and alpha < discardOpacity
+ 
+             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++            if (m_activeDevice)
++                m_activeDevice->setColorMaskEnabled(true);
+ 
+             glStencilFunc(GL_EQUAL, 1, 0xFF);
+             glStencilMask(0x00);
+@@ -2057,7 +2100,7 @@ void CHyprOpenGLImpl::renderBorder(CRenderContext& ctx, const CBox& box, const C
  
      const auto& glMatrix = g_pHyprRenderer->projectBoxToTarget(ctx, newBox);
  
@@ -7884,7 +7964,7 @@ index cb2801c..f32b45b 100644
      blend(true);
  
      WP<CShader> shader;
-@@ -2140,7 +2178,7 @@ void CHyprOpenGLImpl::renderBorder(CRenderContext& ctx, const CBox& box, const C
+@@ -2140,7 +2183,7 @@ void CHyprOpenGLImpl::renderBorder(CRenderContext& ctx, const CBox& box, const C
  
      const auto& glMatrix = g_pHyprRenderer->projectBoxToTarget(ctx, newBox);
  
@@ -7893,7 +7973,7 @@ index cb2801c..f32b45b 100644
      blend(true);
  
      WP<CShader> shader;
-@@ -2416,12 +2454,8 @@ bool CHyprOpenGLImpl::saveBufferForMirror(CRenderContext& ctx, const CBox& box)
+@@ -2416,12 +2459,8 @@ bool CHyprOpenGLImpl::saveBufferForMirror(CRenderContext& ctx, const CBox& box)
  }
  
  WP<CShader> CHyprOpenGLImpl::useShader(WP<CShader> prog) {
@@ -7908,7 +7988,7 @@ index cb2801c..f32b45b 100644
      return prog;
  }
  
-@@ -2431,10 +2465,23 @@ void CHyprOpenGLImpl::destroyMonitorResources(PHLMONITORREF pMonitor) {
+@@ -2431,10 +2470,23 @@ void CHyprOpenGLImpl::destroyMonitorResources(PHLMONITORREF pMonitor) {
      if (!g_pHyprOpenGL)
          return;
  
@@ -7936,7 +8016,7 @@ index cb2801c..f32b45b 100644
      }
  
      if (pMonitor)
-@@ -2447,143 +2494,86 @@ void CHyprOpenGLImpl::renderOffToMain(CRenderContext& ctx, SP<IFramebuffer> off)
+@@ -2447,143 +2499,86 @@ void CHyprOpenGLImpl::renderOffToMain(CRenderContext& ctx, SP<IFramebuffer> off)
  }
  
  void CHyprOpenGLImpl::setViewport(GLint x, GLint y, GLsizei width, GLsizei height) {
@@ -8119,7 +8199,7 @@ index cb2801c..f32b45b 100644
  }
  
  WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, ShaderFeatureFlags features, eTransferFunction sourceTF, eTransferFunction targetTF) {
-@@ -2591,20 +2581,31 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, Shad
+@@ -2591,20 +2586,31 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, Shad
  }
  
  WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, const SShaderVariant& variant) {
@@ -8153,7 +8233,7 @@ index cb2801c..f32b45b 100644
          return it->second;
      }
  
-@@ -2612,8 +2613,254 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, cons
+@@ -2612,8 +2618,268 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, cons
      return it->second;
  }
  
@@ -8326,12 +8406,26 @@ index cb2801c..f32b45b 100644
 +                    if (!shader || !shader->program() || targetVariants.contains(variant) || m_predictedShaderVariants.contains({sc<ePreparedFragmentShader>(frag), variant}))
 +                        continue;
 +
-+                    // If this target GPU links synchronously, defer mirroring until the pointer has been idle
-+                    // so we never stall active interactive frames.
++                    // If this target GPU links synchronously (e.g. NVIDIA without parallel compile),
++                    // defer mirroring while the pointer is moving OR while any high-Hz monitor (>90 Hz)
++                    // is actively presenting so a ~10 ms synchronous link never drops 120 Hz vblanks.
 +                    if (const auto IT = m_asyncShaderWarmup.find(id); IT != m_asyncShaderWarmup.end() && !IT->second) {
 +                        constexpr float SYNC_IDLE_MS = 400.F;
-+                        if (g_pInputManager && g_pInputManager->m_lastCursorMovement.getMillis() < SYNC_IDLE_MS) {
-+                            scheduleShaderMirror(std::chrono::milliseconds(200));
++                        bool            highHzActive = false;
++                        if (State::monitorState()) {
++                            const auto NOW = std::chrono::steady_clock::now();
++                            for (const auto& mon : State::monitorState()->monitors()) {
++                                if (!mon || !mon->m_enabled || mon->m_refreshRate <= 90.F || !mon->m_frameScheduler)
++                                    continue;
++                                const auto LP = mon->m_frameScheduler->lastPresent();
++                                if (LP != std::chrono::steady_clock::time_point{} && (NOW - LP) < std::chrono::milliseconds(100)) {
++                                    highHzActive = true;
++                                    break;
++                                }
++                            }
++                        }
++                        if (highHzActive || (g_pInputManager && g_pInputManager->m_lastCursorMovement.getMillis() < SYNC_IDLE_MS)) {
++                            scheduleShaderMirror(std::chrono::milliseconds(250));
 +                            return false;
 +                        }
 +                    }
@@ -8409,7 +8503,7 @@ index cb2801c..f32b45b 100644
  }
  
  void SRenderModifData::applyToBox(CBox& box) {
-@@ -2678,9 +2925,17 @@ float SRenderModifData::combinedScale() {
+@@ -2678,9 +2944,17 @@ float SRenderModifData::combinedScale() {
  }
  
  UP<CEGLSync> CEGLSync::create() {
@@ -8429,7 +8523,7 @@ index cb2801c..f32b45b 100644
  
      if UNLIKELY (sync == EGL_NO_SYNC_KHR) {
          LOG(Log::ERR, "eglCreateSyncKHR failed");
-@@ -2689,22 +2944,25 @@ UP<CEGLSync> CEGLSync::create() {
+@@ -2689,22 +2963,25 @@ UP<CEGLSync> CEGLSync::create() {
  
      // we need to flush otherwise we might not get a valid fd
      glFlush();
@@ -8460,7 +8554,7 @@ index cb2801c..f32b45b 100644
  
      return eglSync;
  }
-@@ -2713,7 +2971,11 @@ CEGLSync::~CEGLSync() {
+@@ -2713,7 +2990,11 @@ CEGLSync::~CEGLSync() {
      if UNLIKELY (m_sync == EGL_NO_SYNC_KHR)
          return;
  
@@ -10571,10 +10665,10 @@ index 0000000..c0666b9
 +}
 diff --git a/src/render/gl/GLDeviceContext.hpp b/src/render/gl/GLDeviceContext.hpp
 new file mode 100644
-index 0000000..16116d2
+index 0000000..0089efe
 --- /dev/null
 +++ b/src/render/gl/GLDeviceContext.hpp
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,226 @@
 +#pragma once
 +
 +#include "../../defines.hpp"
@@ -10725,6 +10819,12 @@ index 0000000..16116d2
 +        GLuint boundReadFB() const {
 +            return m_boundReadFB;
 +        }
++        bool colorMaskEnabled() const {
++            return m_colorMaskEnabled;
++        }
++        void setColorMaskEnabled(bool enabled) {
++            m_colorMaskEnabled = enabled;
++        }
 +
 +        // Drops the GL objects owned here (shaders, scratch FBOs). When contextLost is false this
 +        // context must be current; when true, handles are abandoned without issuing GL calls.
@@ -10784,6 +10884,7 @@ index 0000000..16116d2
 +        GLenum                           m_blendSFactor     = GL_ONE;
 +        GLenum                           m_blendDFactor     = GL_ZERO;
 +        bool                             m_blend            = false;
++        bool                             m_colorMaskEnabled = true;
 +        GLuint                           m_currentProgram   = 0;
 +        CBox                             m_lastScissorBox   = {};
 +        CFramebufferBindingGuard*        m_bindingGuard     = nullptr;
@@ -10796,10 +10897,10 @@ index 0000000..16116d2
 +}
 diff --git a/src/render/gl/GLForeignTexture.cpp b/src/render/gl/GLForeignTexture.cpp
 new file mode 100644
-index 0000000..900e81a
+index 0000000..16c5c53
 --- /dev/null
 +++ b/src/render/gl/GLForeignTexture.cpp
-@@ -0,0 +1,1966 @@
+@@ -0,0 +1,1983 @@
 +#include "GLForeignTexture.hpp"
 +#include "GLVulkanCopy.hpp"
 +#include "../PerGpuProf.hpp"
@@ -12104,16 +12205,33 @@ index 0000000..900e81a
 +    }
 +
 +    if (GLSOURCE && canTryZeroCopy()) {
-+        if (m_filled && !PerGpuProf::isDisabled(PerGpuProf::eDisableFlag::ASYNC_ZC)) {
++        if (!PerGpuProf::isDisabled(PerGpuProf::eDisableFlag::ASYNC_ZC)) {
 +            bool busy = false;
 +            if (kickZeroCopy(GLSOURCE, boxes, VIS, VIS_RES.displaySize, boxesB, &busy)) {
 +                resetZeroCopyFailure();
-+                if (alive->load())
++                if (!m_filled && alive->load()) {
++                    // Hybrid 2 ms cold-start: small menus/popups (<=256x256) appear on frame 0
++                    // without stalling; large windows clear transparent once and harvest on next vblank.
++                    if (m_zcInFlight.active && m_zcInFlight.ready.isValid() && boxesB <= 256ULL * 256ULL * 4ULL) {
++                        struct pollfd pfd{.fd = m_zcInFlight.ready.get(), .events = POLLIN, .revents = 0};
++                        ::poll(&pfd, 1, 2);
++                    }
 +                    harvestZeroCopy();
++                    if (!m_filled && !m_clearedOnce && alive->load()) {
++                        clearTransparent();
++                        m_clearedOnce = true;
++                    }
++                } else if (alive->load()) {
++                    harvestZeroCopy();
++                }
 +                return;
 +            }
 +            if (busy) {
 +                m_stale = true;
++                if (!m_filled && !m_clearedOnce) {
++                    clearTransparent();
++                    m_clearedOnce = true;
++                }
 +                scheduleDstMonitorFrame(deviceContext(), m_buffer);
 +                return;
 +            }
@@ -13072,10 +13190,10 @@ index 4e60431..4c06dec 100644
      };
  }
 diff --git a/src/render/gl/GLTexture.cpp b/src/render/gl/GLTexture.cpp
-index 41a95f9..b584be0 100644
+index 41a95f9..d82b300 100644
 --- a/src/render/gl/GLTexture.cpp
 +++ b/src/render/gl/GLTexture.cpp
-@@ -1,14 +1,149 @@
+@@ -1,14 +1,158 @@
  #include "GLTexture.hpp"
 +#include "GLDeviceContext.hpp"
 +#include "../OpenGL.hpp"
@@ -13161,15 +13279,25 @@ index 41a95f9..b584be0 100644
 +
 +    // Lets every color channel be written for the scope, then masks them as before. A texture can be
 +    // bound (and so refreshed) while the renderer masks all of them, e.g. for a blur stencil pass.
++    // When a shadowed CGLDeviceContext reports color writes are already enabled, skip glGetBooleanv.
 +    class CColorMaskScope {
 +      public:
-+        CColorMaskScope() {
++        explicit CColorMaskScope(const SP<CGLDeviceContext>& dev = nullptr) {
++            if (dev && dev->colorMaskEnabled()) {
++                m_skip = true;
++                return;
++            }
 +            glGetBooleanv(GL_COLOR_WRITEMASK, m_prev.data());
++            if (m_prev[0] && m_prev[1] && m_prev[2] && m_prev[3]) {
++                m_skip = true;
++                return;
++            }
 +            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 +        }
 +
 +        ~CColorMaskScope() {
-+            glColorMask(m_prev[0], m_prev[1], m_prev[2], m_prev[3]);
++            if (!m_skip)
++                glColorMask(m_prev[0], m_prev[1], m_prev[2], m_prev[3]);
 +        }
 +
 +        CColorMaskScope(const CColorMaskScope&)            = delete;
@@ -13177,27 +13305,26 @@ index 41a95f9..b584be0 100644
 +
 +      private:
 +        std::array<GLboolean, 4> m_prev = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
++        bool                     m_skip = false;
 +    };
 +
 +    struct SReadbackScratch {
-+        GLuint                readFB        = 0;
-+        GLuint                writeFB       = 0; // a texture being copied into (copyFrom)
-+        GLuint                writeFBTex    = 0; // texture currently attached to writeFB
-+        GLuint                dstFB         = 0;
-+        GLuint                dstRB         = 0;
-+        GLsizei               dstW          = 0;
-+        GLsizei               dstH          = 0;
-+        GLuint                prog          = 0;
-+        GLint                 uTexLoc       = -1;
-+        GLint                 uUvScaleLoc   = -1;
-+        GLuint                extProg       = 0;
-+        GLint                 extUTexLoc    = -1;
-+        GLint                 extUvScaleLoc = -1;
-+        GLuint                vao           = 0;
-+        GLuint                packPBO       = 0; // readPixels() of boxes
-+        GLsizeiptr            packPBOSize   = 0;
-+        std::array<GLuint, 2> unpackPBO     = {0, 0}; // orphaned PBO ring for large SHM uploads
-+        uint8_t               unpackPBONext = 0;
++        GLuint     readFB        = 0;
++        GLuint     writeFB       = 0; // a texture being copied into (copyFrom)
++        GLuint     writeFBTex    = 0; // texture currently attached to writeFB
++        GLuint     dstFB         = 0;
++        GLuint     dstRB         = 0;
++        GLsizei    dstW          = 0;
++        GLsizei    dstH          = 0;
++        GLuint     prog          = 0;
++        GLint      uTexLoc       = -1;
++        GLint      uUvScaleLoc   = -1;
++        GLuint     extProg       = 0;
++        GLint      extUTexLoc    = -1;
++        GLint      extUvScaleLoc = -1;
++        GLuint     vao           = 0;
++        GLuint     packPBO       = 0; // readPixels() of boxes
++        GLsizeiptr packPBOSize   = 0;
 +
 +        // the GPU context the names were made in
 +        WP<CGLDeviceContext> device;
@@ -13225,7 +13352,7 @@ index 41a95f9..b584be0 100644
  CGLTexture::CGLTexture(bool opaque) {
      m_opaque = opaque;
  }
-@@ -17,14 +152,33 @@ CGLTexture::~CGLTexture() {
+@@ -17,14 +161,33 @@ CGLTexture::~CGLTexture() {
      if (!g_pCompositor || g_pCompositor->m_isShuttingDown || !g_pHyprRenderer || !g_pHyprOpenGL)
          return;
  
@@ -13261,7 +13388,7 @@ index 41a95f9..b584be0 100644
      m_eglImage = nullptr;
      m_cachedStates.fill(std::nullopt);
  }
-@@ -41,7 +195,7 @@ CGLTexture::CGLTexture(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, con
+@@ -41,7 +204,7 @@ CGLTexture::CGLTexture(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, con
      m_size          = size_;
      m_isSynchronous = true;
      m_target        = GL_TEXTURE_2D;
@@ -13270,7 +13397,7 @@ index 41a95f9..b584be0 100644
      bind();
      setTexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
      setTexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-@@ -90,8 +244,50 @@ CGLTexture::CGLTexture(const Aquamarine::SDMABUFAttrs& attrs, void* image, bool
+@@ -90,8 +253,50 @@ CGLTexture::CGLTexture(const Aquamarine::SDMABUFAttrs& attrs, void* image, bool
      bind();
      setTexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
      setTexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -13322,7 +13449,7 @@ index 41a95f9..b584be0 100644
  }
  
  CGLTexture::CGLTexture(std::span<const float> lut3D, size_t N) : ITexture(lut3D, N), m_target(GL_TEXTURE_3D) {
-@@ -124,7 +320,9 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
+@@ -124,7 +329,9 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
      if (damage.empty())
          return;
  
@@ -13333,92 +13460,50 @@ index 41a95f9..b584be0 100644
  
      const auto format = getPixelFormatFromDRM(drmFormat);
      ASSERT(format);
-@@ -141,24 +339,83 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
+@@ -141,24 +348,43 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
          alignmentChanged = true;
      }
  
 -    GLCALL(glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, stride / format->bytesPerBlock));
-+    const CRegion CLAMPED = damage.copy().intersect(CBox{{}, m_size});
-+    struct SUploadRect {
-+        int    x, y, w, h;
-+        size_t pboOffset;
-+    };
-+    std::vector<SUploadRect> uploadRects;
-+    size_t                   totalUploadBytes = 0;
++    // Direct glTexSubImage2D upload (no unpack PBO: per-frame glBufferData/glMapBufferRange stalls
++    // Mesa radeonsi by 10-25 ms and was previously measured slower over TB3 than Mesa/NVIDIA's own
++    // internal staging upload rings). Skip all glPixelStorei calls for full-width contiguous rects.
++    const CRegion CLAMPED     = damage.copy().intersect(CBox{{}, m_size});
++    const auto    rowPixels   = sc<GLint>(stride / format->bytesPerBlock);
++    const bool    tightStride = (stride == sc<uint32_t>(m_size.x) * format->bytesPerBlock);
++    bool          storeDirty  = false;
+ 
+-    damage.copy().intersect(CBox{{}, m_size}).forEachRect([&format, &pixels](const auto& rect) {
 +    CLAMPED.forEachRect([&](const auto& rect) {
 +        const int w = rect.x2 - rect.x1;
 +        const int h = rect.y2 - rect.y1;
 +        if (w <= 0 || h <= 0)
 +            return;
-+        uploadRects.push_back({rect.x1, rect.y1, w, h, totalUploadBytes});
-+        totalUploadBytes += sc<size_t>(w) * sc<size_t>(h) * format->bytesPerBlock;
-+    });
- 
--    damage.copy().intersect(CBox{{}, m_size}).forEachRect([&format, &pixels](const auto& rect) {
--        GLCALL(glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, rect.x1));
--        GLCALL(glPixelStorei(GL_UNPACK_SKIP_ROWS_EXT, rect.y1));
-+    // For large SHM uploads (>= 512 KB, e.g. 4K/5K surfaces), stage through an orphaned
-+    // GL_PIXEL_UNPACK_BUFFER so glTexSubImage2D never stalls waiting for the GPU to finish
-+    // sampling the previous frame's texture.
-+    constexpr size_t PBO_THRESHOLD_BYTES = 512 * 1024;
-+    bool             usedUnpackPBO       = false;
-+    if (totalUploadBytes >= PBO_THRESHOLD_BYTES && !uploadRects.empty()) {
-+        auto& scratch = getReadbackScratch(m_device);
-+        if (!scratch.unpackPBO[0])
-+            glGenBuffers(2, scratch.unpackPBO.data());
-+        const GLuint pbo      = scratch.unpackPBO[scratch.unpackPBONext];
-+        scratch.unpackPBONext = (scratch.unpackPBONext + 1) & 1;
-+        if (pbo) {
-+            GLint prevUnpack = 0;
-+            glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &prevUnpack);
-+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
-+            glBufferData(GL_PIXEL_UNPACK_BUFFER, sc<GLsizeiptr>(totalUploadBytes), nullptr, GL_STREAM_DRAW);
-+            auto* mapped = sc<uint8_t*>(
-+                glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, sc<GLsizeiptr>(totalUploadBytes), GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
-+            if (mapped) {
-+                for (const auto& r : uploadRects) {
-+                    const size_t rowBytes = sc<size_t>(r.w) * format->bytesPerBlock;
-+                    uint8_t*     dst      = mapped + r.pboOffset;
-+                    const auto*  src      = pixels + sc<size_t>(r.y) * stride + sc<size_t>(r.x) * format->bytesPerBlock;
-+                    if (rowBytes == stride) {
-+                        std::memcpy(dst, src, rowBytes * sc<size_t>(r.h));
-+                    } else {
-+                        for (int row = 0; row < r.h; ++row)
-+                            std::memcpy(dst + sc<size_t>(row) * rowBytes, src + sc<size_t>(row) * stride, rowBytes);
-+                    }
-+                }
-+                glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
- 
++
++        if (!storeDirty && rect.x1 == 0 && w == sc<int>(m_size.x) && tightStride) {
++            GLCALL(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, rect.y1, w, h, format->glFormat, format->glType, pixels + sc<size_t>(rect.y1) * stride));
++            return;
++        }
++
++        if (!storeDirty) {
++            GLCALL(glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, rowPixels));
++            storeDirty = true;
++        }
+         GLCALL(glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, rect.x1));
+         GLCALL(glPixelStorei(GL_UNPACK_SKIP_ROWS_EXT, rect.y1));
+-
 -        int width  = rect.x2 - rect.x1;
 -        int height = rect.y2 - rect.y1;
 -        GLCALL(glTexSubImage2D(GL_TEXTURE_2D, 0, rect.x1, rect.y1, width, height, format->glFormat, format->glType, pixels));
--    });
-+                GLCALL(glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, 0));
-+                GLCALL(glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, 0));
-+                GLCALL(glPixelStorei(GL_UNPACK_SKIP_ROWS_EXT, 0));
-+                for (const auto& r : uploadRects) {
-+                    GLCALL(glTexSubImage2D(GL_TEXTURE_2D, 0, r.x, r.y, r.w, r.h, format->glFormat, format->glType, reinterpret_cast<const void*>(r.pboOffset)));
-+                }
-+                usedUnpackPBO = true;
-+            }
-+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, prevUnpack);
-+        }
-+    }
-+
-+    if (!usedUnpackPBO) {
-+        GLCALL(glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, stride / format->bytesPerBlock));
-+
-+        for (const auto& r : uploadRects) {
-+            GLCALL(glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, r.x));
-+            GLCALL(glPixelStorei(GL_UNPACK_SKIP_ROWS_EXT, r.y));
-+            GLCALL(glTexSubImage2D(GL_TEXTURE_2D, 0, r.x, r.y, r.w, r.h, format->glFormat, format->glType, pixels));
-+        }
-+
++        GLCALL(glTexSubImage2D(GL_TEXTURE_2D, 0, rect.x1, rect.y1, w, h, format->glFormat, format->glType, pixels));
+     });
+ 
++    if (storeDirty) {
 +        GLCALL(glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, 0));
 +        GLCALL(glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, 0));
 +        GLCALL(glPixelStorei(GL_UNPACK_SKIP_ROWS_EXT, 0));
 +    }
- 
++
      if (alignmentChanged)
          GLCALL(glPixelStorei(GL_UNPACK_ALIGNMENT, 4));
  
@@ -13429,7 +13514,7 @@ index 41a95f9..b584be0 100644
      unbind();
  
      if (m_keepDataCopy) {
-@@ -167,11 +424,56 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
+@@ -167,11 +393,56 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
      }
  }
  
@@ -13489,7 +13574,7 @@ index 41a95f9..b584be0 100644
  }
  
  void CGLTexture::bind() {
-@@ -190,6 +492,632 @@ bool CGLTexture::isDMA() {
+@@ -190,6 +461,642 @@ bool CGLTexture::isDMA() {
      return m_eglImage;
  }
  
@@ -13711,7 +13796,7 @@ index 41a95f9..b584be0 100644
 +    glBindVertexArray(s.vao);
 +    bool OK = false;
 +    {
-+        CColorMaskScope colorMask;
++        CColorMaskScope colorMask(DEV);
 +        // the GPU only shades what the scissor lets through: the cost is the rects' area, not the triangle's
 +        for (const auto& rect : rects) {
 +            glScissor(rect.x, rect.y, rect.w, rect.h);
@@ -13884,11 +13969,16 @@ index 41a95f9..b584be0 100644
 +    if (RECTS.empty())
 +        return false;
 +
-+    auto& scratch = getReadbackScratch(m_device);
-+
-+    GLint prevReadFB = 0, prevDrawFB = 0;
-+    GLCALL(glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFB));
-+    GLCALL(glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFB));
++    auto&      scratch    = getReadbackScratch(m_device);
++    const auto DEV        = scratch.device.lock();
++    GLint      prevReadFB = 0, prevDrawFB = 0;
++    if (DEV) {
++        prevReadFB = sc<GLint>(DEV->boundReadFB());
++        prevDrawFB = sc<GLint>(DEV->boundDrawFB());
++    } else {
++        GLCALL(glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFB));
++        GLCALL(glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFB));
++    }
 +
 +    while (glGetError() != GL_NO_ERROR) {
 +        ;
@@ -13994,14 +14084,19 @@ index 41a95f9..b584be0 100644
 +    if (!scope.ok())
 +        return false;
 +
-+    GLint prevDrawFB = 0;
-+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFB);
++    auto&      scratch    = getReadbackScratch(m_device);
++    const auto DEV        = scratch.device.lock();
++    GLint      prevDrawFB = 0;
++    if (DEV)
++        prevDrawFB = sc<GLint>(DEV->boundDrawFB());
++    else
++        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFB);
 +
 +    while (glGetError() != GL_NO_ERROR) {
 +        ;
 +    }
 +
-+    const bool OK = drawTextureQuad(getReadbackScratch(m_device), m_texID, fb, W, H, RECTS, m_target, 1.0f, 1.0f, SCALED);
++    const bool OK = drawTextureQuad(scratch, m_texID, fb, W, H, RECTS, m_target, 1.0f, 1.0f, SCALED);
 +    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDrawFB);
 +    return OK;
 +}
@@ -14062,7 +14157,7 @@ index 41a95f9..b584be0 100644
 +        m_writeFBComplete = true;
 +
 +    if (ok && USE_BLIT_FB) {
-+        CColorMaskScope colorMask;
++        CColorMaskScope colorMask(DEV);
 +        const GLboolean SCISSOR_WAS = DEV ? (DEV->capStatus(CAP_STATUS_SCISSOR_TEST) ? GL_TRUE : GL_FALSE) : glIsEnabled(GL_SCISSOR_TEST);
 +        if (SCISSOR_WAS)
 +            glDisable(GL_SCISSOR_TEST);
