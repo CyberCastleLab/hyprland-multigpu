@@ -678,7 +678,7 @@ index b39f439..6dcccd3 100644
          foundSurface = Desktop::viewState()->hitTest().layerPopupSurfaceAt(mouseCoords, PMONITOR, &surfaceCoords, &pFoundLayerSurface);
  
 diff --git a/src/managers/screenshare/CursorshareSession.cpp b/src/managers/screenshare/CursorshareSession.cpp
-index e9b40c3..7c496e0 100644
+index e9b40c3..13e701d 100644
 --- a/src/managers/screenshare/CursorshareSession.cpp
 +++ b/src/managers/screenshare/CursorshareSession.cpp
 @@ -123,18 +123,26 @@ void CCursorshareSession::render(Render::CRenderContext& ctx) {
@@ -711,7 +711,7 @@ index e9b40c3..7c496e0 100644
                                });
      }
  
-@@ -154,6 +162,14 @@ bool CCursorshareSession::copy() {
+@@ -154,6 +162,15 @@ bool CCursorshareSession::copy() {
      if (g_pHyprRenderer->context().active())
          return false;
  
@@ -720,40 +720,49 @@ index e9b40c3..7c496e0 100644
 +        if (g_pHyprRenderer)
 +            g_pHyprRenderer->makeDeviceCurrent(0);
 +    });
-+    if (SHARE_DEV != 0)
-+        g_pHyprRenderer->makeDeviceCurrent(SHARE_DEV);
++    g_pHyprRenderer->makeDeviceCurrent(SHARE_DEV);
++    if (g_pHyprRenderer->activeDeviceID() != SHARE_DEV)
++        return false;
 +
      CRegion fakeDamage = {0, 0, INT16_MAX, INT16_MAX};
      if (auto attrs = m_pendingFrame.buffer->dmabuf(); attrs.success) {
          if (attrs.format != m_format) {
 diff --git a/src/managers/screenshare/ScreenshareFrame.cpp b/src/managers/screenshare/ScreenshareFrame.cpp
-index 67e3381..d5660f3 100644
+index 67e3381..d3b3ec2 100644
 --- a/src/managers/screenshare/ScreenshareFrame.cpp
 +++ b/src/managers/screenshare/ScreenshareFrame.cpp
-@@ -167,6 +167,14 @@ void CScreenshareFrame::copy() {
+@@ -167,6 +167,19 @@ void CScreenshareFrame::copy() {
      if (g_pHyprRenderer->context().active())
          return;
  
-+    const dev_t               SHARE_DEV = m_session->m_monitor ? g_pHyprRenderer->compositionDeviceIDFor(m_session->m_monitor.lock()) : 0;
++    const auto                MON       = m_session->monitor();
++    const dev_t               SHARE_DEV = MON ? g_pHyprRenderer->compositionDeviceIDFor(MON) : 0;
 +    const Render::CScopeGuard restorePrimary([] {
 +        if (g_pHyprRenderer)
 +            g_pHyprRenderer->makeDeviceCurrent(0);
 +    });
-+    if (SHARE_DEV != 0)
-+        g_pHyprRenderer->makeDeviceCurrent(SHARE_DEV);
++    g_pHyprRenderer->makeDeviceCurrent(SHARE_DEV);
++    if (g_pHyprRenderer->activeDeviceID() != SHARE_DEV) {
++        m_failed = true;
++        m_callback(RESULT_NOT_COPIED);
++        return;
++    }
 +
      // store a snapshot before the permission popup so we don't break screenshots
      const auto PERM = g_pDynamicPermissionManager->clientPermissionMode(m_session->m_client, PERMISSION_TYPE_SCREENCOPY);
      if (PERM == PERMISSION_RULE_ALLOW_MODE_PENDING) {
-@@ -535,6 +543,13 @@ bool CScreenshareFrame::copyShm() {
+@@ -535,6 +548,16 @@ bool CScreenshareFrame::copyShm() {
      finishing = true;
      g_pHyprRenderer->endRender();
  
-+    // endRender() restores the primary GPU (0), but outFB lives on the monitor's GPU.
-+    if (m_session->m_monitor) {
-+        const dev_t SHARE_DEV = g_pHyprRenderer->compositionDeviceIDFor(m_session->m_monitor.lock());
-+        if (SHARE_DEV != 0)
-+            g_pHyprRenderer->makeDeviceCurrent(SHARE_DEV);
++    // endRender() leaves the last rendered GPU context active (lazy EGL); ensure the
++    // owning GPU of outFB is current before reading back pixels.
++    const auto  MON       = m_session->monitor();
++    const dev_t SHARE_DEV = MON ? g_pHyprRenderer->compositionDeviceIDFor(MON) : 0;
++    g_pHyprRenderer->makeDeviceCurrent(SHARE_DEV);
++    if (g_pHyprRenderer->activeDeviceID() != SHARE_DEV) {
++        LOG(Log::ERR, "Can't copy: failed to activate monitor GPU context for shm readback");
++        return false;
 +    }
 +
      bool readSucceeded = true;
@@ -2469,7 +2478,7 @@ index b4ab204..ccad15c 100644
      if (!m_resources.empty())
          armTimer();
 diff --git a/src/pointer/PointerManager.cpp b/src/pointer/PointerManager.cpp
-index 54eb8cb..c78e040 100644
+index 54eb8cb..84bbfc0 100644
 --- a/src/pointer/PointerManager.cpp
 +++ b/src/pointer/PointerManager.cpp
 @@ -1,4 +1,5 @@
@@ -3229,12 +3238,12 @@ index 54eb8cb..c78e040 100644
 +    }
 +
 +    const dev_t PREV_DEV = g_pHyprRenderer->activeDeviceID();
-+    if (COMP_DEV != 0 && PREV_DEV != COMP_DEV)
++    if (PREV_DEV != COMP_DEV)
 +        g_pHyprRenderer->makeDeviceCurrent(COMP_DEV);
 +
      auto RBO = g_pHyprRenderer->getOrCreateRenderbuffer(buf, state->monitor->m_cursorSwapchain->currentOptions().format);
      if (!RBO) {
-+        if (COMP_DEV != 0 && PREV_DEV != COMP_DEV)
++        if (PREV_DEV != COMP_DEV)
 +            g_pHyprRenderer->makeDeviceCurrent(PREV_DEV);
          LOG(Log::TRACE, "Failed to create cursor RB with format {}, mod {}", buf->dmabuf().format, buf->dmabuf().modifier);
          return nullptr;
@@ -6541,6 +6550,30 @@ index 430f238..1e30c1d 100644
  
          struct {
              bool fakeFrame            = false;
+diff --git a/src/render/Framebuffer.hpp b/src/render/Framebuffer.hpp
+index 215e5ed..bd35f7c 100644
+--- a/src/render/Framebuffer.hpp
++++ b/src/render/Framebuffer.hpp
+@@ -16,11 +16,14 @@ namespace Render {
+         IFramebuffer(const std::string& name);
+         virtual ~IFramebuffer() = default;
+ 
+-        virtual bool                        alloc(int w, int h, DRMFormat format = DRM_FORMAT_ARGB8888);
+-        virtual void                        release()                                                                                                                  = 0;
+-        virtual bool                        readPixels(CHLBufferReference buffer, uint32_t offsetX = 0, uint32_t offsetY = 0, uint32_t width = 0, uint32_t height = 0) = 0;
+-
+-        virtual void                        bind() = 0;
++        virtual bool alloc(int w, int h, DRMFormat format = DRM_FORMAT_ARGB8888);
++        virtual void release()                                                                                                                  = 0;
++        virtual bool readPixels(CHLBufferReference buffer, uint32_t offsetX = 0, uint32_t offsetY = 0, uint32_t width = 0, uint32_t height = 0) = 0;
++
++        virtual void bind() = 0;
++        virtual bool matchesActiveDevice() const {
++            return true;
++        }
+ 
+         bool                                isAllocated();
+         SP<ITexture>                        getTexture();
 diff --git a/src/render/GLRenderer.cpp b/src/render/GLRenderer.cpp
 index 17d8c38..ed98aea 100644
 --- a/src/render/GLRenderer.cpp
@@ -9449,7 +9482,7 @@ index e19af22..bb3c858 100644
  
          virtual void            bind()   = 0;
 diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
-index a748a54..2254f57 100644
+index a748a54..a2c21d0 100644
 --- a/src/render/Renderer.cpp
 +++ b/src/render/Renderer.cpp
 @@ -1,8 +1,10 @@
@@ -9601,7 +9634,18 @@ index a748a54..2254f57 100644
      if (m_context.readOnlyEffects()) {
          if (mode == RENDER_MODE_NORMAL || (mode == RENDER_MODE_FULL_FAKE ? !fb : !buffer)) {
              LOG(Log::ERR, "Isolated scene resources require an offscreen destination");
-@@ -1965,7 +2003,10 @@ void IHyprRenderer::abortRender() {
+@@ -1905,6 +1943,10 @@ bool IHyprRenderer::beginRender(PHLMONITOR pMonitor, CRegion& damage, eRenderMod
+         RESOURCES->releaseMirrorFB();
+ 
+     if (m_context.m_mode == RENDER_MODE_FULL_FAKE) {
++        if (fb && fb->isAllocated() && !fb->matchesActiveDevice()) {
++            LOG(Log::ERR, "beginRender(FULL_FAKE): framebuffer belongs to a different EGL device context than {}", pMonitor->m_name);
++            return false;
++        }
+         started = beginFullFakeRenderInternal(m_context, pMonitor, damage, fb, simple);
+         return started;
+     }
+@@ -1965,7 +2007,10 @@ void IHyprRenderer::abortRender() {
      if (m_context.m_swapchainAcquired)
          m_context.m_data.pMonitor->m_output->swapchain->rollback();
  
@@ -9612,7 +9656,7 @@ index a748a54..2254f57 100644
  }
  
  void IHyprRenderer::finishRender() {
-@@ -2255,8 +2296,14 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
+@@ -2255,8 +2300,14 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
          return;
  
      // Hooks outside a render session must not re-enter monitor orchestration.
@@ -9629,7 +9673,7 @@ index a748a54..2254f57 100644
  
      static std::chrono::high_resolution_clock::time_point renderStart        = std::chrono::high_resolution_clock::now();
      static std::chrono::high_resolution_clock::time_point renderStartOverlay = std::chrono::high_resolution_clock::now();
-@@ -3306,8 +3353,11 @@ void IHyprRenderer::initiateManualCrash() {
+@@ -3306,8 +3357,11 @@ void IHyprRenderer::initiateManualCrash() {
  SP<IRenderbuffer> IHyprRenderer::getOrCreateRenderbuffer(SP<Aquamarine::IBuffer> buffer, uint32_t fmt) {
      auto it = std::ranges::find_if(m_renderbuffers, [&](const auto& other) { return other->m_hlBuffer == buffer; });
  
@@ -9643,7 +9687,7 @@ index a748a54..2254f57 100644
  
      auto buf = getOrCreateRenderbufferInternal(buffer, fmt);
  
-@@ -3391,9 +3441,13 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(PHLWINDOW pWindow, eSceneMode mod
+@@ -3391,9 +3445,13 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(PHLWINDOW pWindow, eSceneMode mod
      // we need to "damage" the entire monitor
      // so that we render the entire window
      // this is temporary, doesn't mess with the actual damage
@@ -9659,7 +9703,7 @@ index a748a54..2254f57 100644
  
      if (!PFRAMEBUFFER->alloc(PMONITOR->m_transformedSize.x, PMONITOR->m_transformedSize.y, WORKSPACE ? DRM_FORMAT_ARGB8888 : snapshotFormat(PMONITOR)))
          return nullptr;
-@@ -3449,9 +3503,13 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(PHLLS pLayer) {
+@@ -3449,9 +3507,13 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(PHLLS pLayer) {
      // we need to "damage" the entire monitor
      // so that we render the entire window
      // this is temporary, doesn't mess with the actual damage
@@ -9675,7 +9719,7 @@ index a748a54..2254f57 100644
  
      PFRAMEBUFFER->alloc(PMONITOR->m_transformedSize.x, PMONITOR->m_transformedSize.y, snapshotFormat(PMONITOR));
      PFRAMEBUFFER->setImageDescription(PMONITOR->workBufferImageDescription());
-@@ -3508,9 +3566,13 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(WP<Desktop::View::CPopup> popup,
+@@ -3508,9 +3570,13 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(WP<Desktop::View::CPopup> popup,
  
      LOG(Log::DEBUG, "renderer: making a snapshot of {:x}", rc<uintptr_t>(popup.get()));
  
@@ -9691,7 +9735,7 @@ index a748a54..2254f57 100644
  
      if (!PFRAMEBUFFER->alloc(PMONITOR->m_transformedSize.x, PMONITOR->m_transformedSize.y, WORKSPACE ? DRM_FORMAT_ARGB8888 : snapshotFormat(PMONITOR)))
          return nullptr;
-@@ -3563,8 +3625,10 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(WP<Desktop::View::CPopup> popup,
+@@ -3563,8 +3629,10 @@ SP<IFramebuffer> IHyprRenderer::makeSnapshotFB(WP<Desktop::View::CPopup> popup,
              if (s->m_current.size.x < 1 || s->m_current.size.y < 1)
                  return;
  
@@ -13247,7 +13291,7 @@ index 0000000..1bd20b1
 +    };
 +}
 diff --git a/src/render/gl/GLFramebuffer.cpp b/src/render/gl/GLFramebuffer.cpp
-index 94df85a..535cfdd 100644
+index 94df85a..fee3f2f8 100644
 --- a/src/render/gl/GLFramebuffer.cpp
 +++ b/src/render/gl/GLFramebuffer.cpp
 @@ -1,4 +1,5 @@
@@ -13292,8 +13336,88 @@ index 94df85a..535cfdd 100644
      }
  
      if (m_tex)
+@@ -201,11 +207,15 @@ bool CGLFramebuffer::readPixels(CHLBufferReference buffer, uint32_t offsetX, uin
+         return false;
+     }
+ 
+-    g_pHyprOpenGL->makeEGLCurrent();
+-    CFramebufferBindingGuard bindings{g_pHyprOpenGL};
+-    g_pHyprOpenGL->bindFramebuffer(GL_READ_FRAMEBUFFER, getFBID());
++    if (!m_fbAllocated) {
++        LOG(Log::ERR, "Can't copy: framebuffer is not allocated");
++        return false;
++    }
+ 
+-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
++    if (m_deviceContext.expired()) {
++        LOG(Log::ERR, "Can't copy: framebuffer EGL context expired");
++        return false;
++    }
+ 
+     int         glFormat = PFORMAT->glFormat;
+ 
+@@ -226,22 +236,48 @@ bool CGLFramebuffer::readPixels(CHLBufferReference buffer, uint32_t offsetX, uin
+     } else if (glFormat == GL_RGBA)
+         glFormat = GL_BGRA_EXT;
+ 
+-    // This could be optimized by using a pixel buffer object to make this async,
+-    // but really clients should just use a dma buffer anyways.
+-    if (rowOffset == 0 && rowBytes == strideBytes) {
+-        glReadPixels(offsetX, offsetY, readWidth, readHeight, glFormat, PFORMAT->glType, pixelData + sc<size_t>(offsetY) * strideBytes);
+-    } else {
+-        for (uint32_t i = 0; i < readHeight; ++i) {
+-            const auto y = offsetY + i;
+-            glReadPixels(offsetX, y, readWidth, 1, glFormat, PFORMAT->glType, pixelData + sc<size_t>(y) * strideBytes + rowOffset);
+-        }
++    const bool ok = CGLTexture::withDeviceContext(
++        m_deviceContext,
++        [&] {
++            GLint prevReadFB = 0;
++            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFB);
++            glBindFramebuffer(GL_READ_FRAMEBUFFER, getFBID());
++
++            glPixelStorei(GL_PACK_ALIGNMENT, 1);
++
++            // This could be optimized by using a pixel buffer object to make this async,
++            // but really clients should just use a dma buffer anyways.
++            if (rowOffset == 0 && rowBytes == strideBytes) {
++                glReadPixels(offsetX, offsetY, readWidth, readHeight, glFormat, PFORMAT->glType, pixelData + sc<size_t>(offsetY) * strideBytes);
++            } else {
++                for (uint32_t i = 0; i < readHeight; ++i) {
++                    const auto y = offsetY + i;
++                    glReadPixels(offsetX, y, readWidth, 1, glFormat, PFORMAT->glType, pixelData + sc<size_t>(y) * strideBytes + rowOffset);
++                }
++            }
++
++            glPixelStorei(GL_PACK_ALIGNMENT, 4);
++            glBindFramebuffer(GL_READ_FRAMEBUFFER, prevReadFB);
++        },
++        /*flushOnExit=*/false);
++
++    if (!ok) {
++        LOG(Log::ERR, "Can't copy: failed to activate framebuffer EGL context");
++        return false;
+     }
+ 
+-    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+-
+     return true;
+ }
+ 
++bool CGLFramebuffer::matchesActiveDevice() const {
++    if (!m_fbAllocated || !g_pHyprOpenGL)
++        return true;
++    const auto OWN = m_deviceContext.lock();
++    if (!OWN)
++        return false;
++    return OWN == g_pHyprOpenGL->deviceContext(g_pHyprOpenGL->activeDeviceID()).lock();
++}
++
+ CGLFramebuffer::~CGLFramebuffer() {
+     release();
+ }
 diff --git a/src/render/gl/GLFramebuffer.hpp b/src/render/gl/GLFramebuffer.hpp
-index 1927504..26426fd 100644
+index 1927504..cedd139 100644
 --- a/src/render/gl/GLFramebuffer.hpp
 +++ b/src/render/gl/GLFramebuffer.hpp
 @@ -6,6 +6,8 @@
@@ -13305,7 +13429,15 @@ index 1927504..26426fd 100644
      class CGLFramebuffer : public IFramebuffer {
        public:
          CGLFramebuffer();
-@@ -28,9 +30,10 @@ namespace Render::GL {
+@@ -17,6 +19,7 @@ namespace Render::GL {
+         bool   readPixels(CHLBufferReference buffer, uint32_t offsetX = 0, uint32_t offsetY = 0, uint32_t width = 0, uint32_t height = 0) override;
+ 
+         void   bind() override;
++        bool   matchesActiveDevice() const override;
+         void   unbind();
+         GLuint getFBID();
+         void   invalidate(const std::vector<GLenum>& attachments);
+@@ -28,9 +31,10 @@ namespace Render::GL {
          bool internalAlloc(int w, int h, DRMFormat format = DRM_FORMAT_ARGB8888) override;
  
        private:
