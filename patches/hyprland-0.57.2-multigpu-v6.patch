@@ -9009,13 +9009,14 @@ index ffaa353..476f6ec 100644
          friend class CGLElementRenderer;
 diff --git a/src/render/PerGpuProf.hpp b/src/render/PerGpuProf.hpp
 new file mode 100644
-index 0000000..4776794
+index 0000000..2f14a53
 --- /dev/null
 +++ b/src/render/PerGpuProf.hpp
-@@ -0,0 +1,346 @@
+@@ -0,0 +1,416 @@
 +#pragma once
 +
 +#include <algorithm>
++#include <array>
 +#include <chrono>
 +#include <cstdint>
 +#include <cstdio>
@@ -9325,10 +9326,7 @@ index 0000000..4776794
 +        return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 +    }
 +
-+    // detail is appended to the label (no ':' in it: scripts read the time after the last ':')
-+    inline void logStall(const char* where, uint64_t dtUs, const std::function<std::string()>& detail = {}) {
-+        if (dtUs < 8000) // log stalls >= 8 ms (1 frame at 120 Hz on TCL = 8.33 ms)
-+            return;
++    inline FILE* openStallLog() {
 +        static FILE*    sFile   = nullptr;
 +        static uint32_t sWrites = 0;
 +        if (!sFile || (++sWrites & 31) == 0) {
@@ -9340,6 +9338,14 @@ index 0000000..4776794
 +                sFile = std::fopen("/tmp/hypr-stalls.log", rotate ? "w" : "a");
 +            }
 +        }
++        return sFile;
++    }
++
++    // detail is appended to the label (no ':' in it: scripts read the time after the last ':')
++    inline void logStall(const char* where, uint64_t dtUs, const std::function<std::string()>& detail = {}) {
++        if (dtUs < 8000) // log stalls >= 8 ms (1 frame at 120 Hz on TCL = 8.33 ms)
++            return;
++        FILE* sFile = openStallLog();
 +        if (!sFile)
 +            return;
 +        const std::string label = detail ? std::string{where} + " [" + detail() + "]" : std::string{where};
@@ -9348,13 +9354,77 @@ index 0000000..4776794
 +        std::fflush(sFile);
 +    }
 +
++    // Per-frame flight recorder: records nested CStallGuard spans in a fixed stack ring with zero
++    // heap allocations and only dumps the breakdown when a top-level span exceeds 8 ms.
++    struct SFlightRecorder {
++        static constexpr size_t MAX_SPANS = 32;
++        struct SSpan {
++            const char* where = nullptr;
++            uint64_t    dtUs  = 0;
++            uint8_t     depth = 0;
++        };
++        std::array<SSpan, MAX_SPANS> spans{};
++        size_t                       count = 0;
++        uint8_t                      depth = 0;
++
++        static SFlightRecorder&      tls() {
++            thread_local SFlightRecorder rec;
++            return rec;
++        }
++
++        void dumpChildren(uint64_t totalUs) const {
++            if (count <= 1)
++                return;
++            FILE* sFile = openStallLog();
++            if (!sFile)
++                return;
++            uint64_t directChildSumUs = 0;
++            bool     anyPrinted       = false;
++            for (size_t i = 1; i < count; ++i) {
++                const auto& sp = spans[i];
++                if (sp.depth == 1)
++                    directChildSumUs += sp.dtUs;
++                if (sp.dtUs >= 300) {
++                    const int indent = std::min<int>(sp.depth, 4) * 2;
++                    std::fprintf(sFile, "%*s+ %5.1f ms  %s\n", indent, "", sp.dtUs / 1000.0, sp.where ? sp.where : "?");
++                    anyPrinted = true;
++                }
++            }
++            if (anyPrinted && totalUs > directChildSumUs + 500)
++                std::fprintf(sFile, "  + %5.1f ms  (unattributed)\n", (totalUs - directChildSumUs) / 1000.0);
++            if (anyPrinted)
++                std::fflush(sFile);
++        }
++    };
++
 +    struct CStallGuard {
 +        const char*                  where;
 +        uint64_t                     t0;
++        size_t                       spanIdx = SFlightRecorder::MAX_SPANS;
++        uint8_t                      myDepth = 0;
 +        std::function<std::string()> detail; // only called when the stall is logged
-+        explicit CStallGuard(const char* w) : where(w), t0(nowUs()) {}
++        explicit CStallGuard(const char* w) : where(w), t0(nowUs()) {
++            auto& rec = SFlightRecorder::tls();
++            if (rec.depth == 0)
++                rec.count = 0;
++            myDepth = rec.depth++;
++            if (rec.count < SFlightRecorder::MAX_SPANS) {
++                spanIdx            = rec.count++;
++                rec.spans[spanIdx] = {w, 0, myDepth};
++            }
++        }
 +        ~CStallGuard() {
-+            logStall(where, nowUs() - t0, detail);
++            const uint64_t dtUs = nowUs() - t0;
++            auto&          rec  = SFlightRecorder::tls();
++            if (spanIdx < SFlightRecorder::MAX_SPANS)
++                rec.spans[spanIdx].dtUs = dtUs;
++            if (rec.depth > 0)
++                --rec.depth;
++            if (dtUs >= 8000) {
++                logStall(where, dtUs, detail);
++                if (myDepth == 0)
++                    rec.dumpChildren(dtUs);
++            }
 +        }
 +    };
 +
@@ -10921,10 +10991,10 @@ index 0000000..0089efe
 +}
 diff --git a/src/render/gl/GLForeignTexture.cpp b/src/render/gl/GLForeignTexture.cpp
 new file mode 100644
-index 0000000..fd914e6
+index 0000000..9ecc3b3
 --- /dev/null
 +++ b/src/render/gl/GLForeignTexture.cpp
-@@ -0,0 +1,2045 @@
+@@ -0,0 +1,2103 @@
 +#include "GLForeignTexture.hpp"
 +#include "GLVulkanCopy.hpp"
 +#include "../PerGpuProf.hpp"
@@ -10951,7 +11021,10 @@ index 0000000..fd914e6
 +#include <drm_fourcc.h>
 +#include <fcntl.h>
 +#include <gbm.h>
++#include <linux/sync_file.h>
 +#include <poll.h>
++#include <sys/ioctl.h>
++#include <time.h>
 +#include <hyprutils/os/FileDescriptor.hpp>
 +#include <limits>
 +#include <unordered_map>
@@ -11110,6 +11183,10 @@ index 0000000..fd914e6
 +            rects.push_back({r.x1, r.y1, r.x2, r.y2});
 +    }
 +
++    // Guard worst-case O(N^3) all-pairs merge if a checkerboard damage pattern produces many tiles.
++    if (rects.size() > 32)
++        return {EXTENTS};
++
 +    // All-pairs cost-model greedy merge: merge pair (i, j) minimizing added pixels whenever
 +    // deltaArea <= MERGE_PIXEL_THRESHOLD or count exceeds MAX_COPY_BOXES.
 +    while (rects.size() > 1) {
@@ -11178,7 +11255,10 @@ index 0000000..fd914e6
 +            GLuint                   dstStagingTex = 0;
 +            GLuint                   dstStagingFB  = 0; // blits from the slot (GL_TEXTURE_2D only)
 +            CFileDescriptor          released;
-+            bool                     inFlight = false;
++            uint64_t                 dstSubmitMonoNs = 0;
++            uint64_t                 dstSubmitBytes  = 0;
++            bool                     dstTrackBw      = false;
++            bool                     inFlight        = false;
 +        };
 +
 +        std::array<SSlot, SLOTS> slots;
@@ -11703,6 +11783,33 @@ index 0000000..fd914e6
 +            }
 +        }
 +    };
++
++    uint64_t monoNowNs() {
++        struct timespec ts{};
++        if (::clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
++            return 0;
++        return sc<uint64_t>(ts.tv_sec) * 1'000'000'000ULL + sc<uint64_t>(ts.tv_nsec);
++    }
++
++    // Non-blocking query of a signaled sync_file's hardware completion timestamp (CLOCK_MONOTONIC ns).
++    // Returns 0 if unsignaled or unsupported.
++    uint64_t querySyncFenceDoneMonoNs(int fd) {
++        if (fd < 0)
++            return 0;
++        std::array<sync_fence_info, 4> fences{};
++        sync_file_info                 info{};
++        info.num_fences      = sc<uint32_t>(fences.size());
++        info.sync_fence_info = sc<uint64_t>(reinterpret_cast<uintptr_t>(fences.data()));
++        if (::ioctl(fd, SYNC_IOC_FILE_INFO, &info) != 0 || info.status != 1 || info.num_fences == 0)
++            return 0;
++        const size_t n   = std::min<size_t>(info.num_fences, fences.size());
++        uint64_t     max = 0;
++        for (size_t i = 0; i < n; ++i) {
++            if (fences[i].timestamp_ns > max)
++                max = fences[i].timestamp_ns;
++        }
++        return max;
++    }
 +
 +    SLinkBandwidthModel& linkBandwidthModelFor(dev_t srcDev, dev_t dstDev) {
 +        static std::unordered_map<uint64_t, SLinkBandwidthModel> models;
@@ -12760,6 +12867,18 @@ index 0000000..fd914e6
 +    auto& slot    = pool.slots[idx];
 +    pool.nextSlot = (idx + 1) % pool.slots.size();
 +
++    // For AMD->4090 (non-Vulkan staging in host RAM), the real TB3 crossing happens during the
++    // destination GPU's copyFrom() and completes at slot.released. Harvest its hardware completion
++    // timestamp here (non-blocking ~1 us ioctl) before handing the fence to waitFence().
++    if (slot.dstTrackBw && slot.released.isValid()) {
++        if (const uint64_t doneNs = querySyncFenceDoneMonoNs(slot.released.get()); doneNs > slot.dstSubmitMonoNs) {
++            const int64_t gpuUs = sc<int64_t>((doneNs - slot.dstSubmitMonoNs) / 1000ULL);
++            if (gpuUs > 0 && gpuUs < 200'000)
++                linkBandwidthModelFor(SRCDEV->deviceID(), DSTDEV->deviceID()).observe(slot.dstSubmitBytes, gpuUs);
++        }
++        slot.dstTrackBw = false;
++    }
++
 +    const bool      profOn      = PerGpuProf::state().isEnabled();
 +    const uint64_t  tSrc0       = profOn ? PerGpuProf::nowUs() : 0;
 +    bool            vkRBSwapped = false;
@@ -12936,8 +13055,14 @@ index 0000000..fd914e6
 +                                CGLTexture::unbind();
 +                            }
 +
-+                            if (copied)
++                            if (copied) {
 +                                slot.released = exportFence(DSTDEV->eglDisplay());
++                                if (!m_zcInFlight.useVulkan && slot.released.isValid()) {
++                                    slot.dstSubmitMonoNs = monoNowNs();
++                                    slot.dstSubmitBytes  = m_zcInFlight.bytes;
++                                    slot.dstTrackBw      = (slot.dstSubmitMonoNs > 0);
++                                }
++                            }
 +                        },
 +                        /*flushOnExit=*/false) &&
 +        copied && slot.released.isValid();
@@ -12947,19 +13072,22 @@ index 0000000..fd914e6
 +    const auto     sourceDoneAt = m_zcInFlight.sourceDoneAt;
 +    const dev_t    srcDevID     = m_zcInFlight.srcDevID;
 +    const dev_t    dstDevID     = m_zcInFlight.dstDevID;
++    const bool     useVulkan    = m_zcInFlight.useVulkan;
 +    const bool     blit         = BLIT_FB && pool.blit;
 +    cancelZeroCopyInFlight(/*requeueDamage=*/!ok);
 +
 +    if (!ok)
 +        return false;
 +
-+    // Measure actual GPU transfer time (source copy), excluding any idle vblank wait between
-+    // doOnReadable() and bind() so the TB3 bandwidth model stays accurate.
++    // Measure actual GPU transfer time: for 4090->AMD (useVulkan), copyToStaging() is the TB3
++    // transfer (sourceDoneAt - startedAt). For AMD->4090 (!useVulkan), AMD only drew locally into
++    // host RAM staging; the real TB3 crossing is timed via SYNC_IOC_FILE_INFO on slot.released.
 +    const auto nowHarvest  = std::chrono::steady_clock::now();
 +    const auto srcEnd      = (sourceDoneAt != std::chrono::steady_clock::time_point{} && sourceDoneAt >= startedAt) ? sourceDoneAt : nowHarvest;
 +    const auto totalCopyUs = std::chrono::duration_cast<std::chrono::microseconds>(srcEnd - startedAt).count();
 +    m_zcCopyCostUs         = std::clamp((m_zcCopyCostUs * 3 + totalCopyUs) / 4, int64_t{1000}, int64_t{6000});
-+    linkBandwidthModelFor(srcDevID, dstDevID).observe(bytes, totalCopyUs);
++    if (useVulkan)
++        linkBandwidthModelFor(srcDevID, dstDevID).observe(bytes, totalCopyUs);
 +
 +    if (profOn) {
 +        const uint64_t dt = PerGpuProf::nowUs() - tDst0;
