@@ -707,7 +707,7 @@ index 67e3381..d5660f3 100644
      m_damage.forEachRect([&](const auto& rect) {
          if (!readSucceeded)
 diff --git a/src/output/Monitor.cpp b/src/output/Monitor.cpp
-index 7775fca..40b5d68 100644
+index 7775fca..3a0f7d7 100644
 --- a/src/output/Monitor.cpp
 +++ b/src/output/Monitor.cpp
 @@ -26,6 +26,7 @@
@@ -728,7 +728,16 @@ index 7775fca..40b5d68 100644
  
  using namespace Hyprutils::String;
  using namespace Hyprutils::Utils;
-@@ -153,6 +157,59 @@ void CMonitor::onConnect(bool noRule) {
+@@ -141,6 +145,8 @@ void CMonitor::onConnect(bool noRule) {
+     m_listeners.needsFrame   = m_output->events.needsFrame.listen([this] { scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_NEEDS_FRAME); });
+ 
+     m_listeners.presented = m_output->events.present.listen([this](const Aquamarine::IOutput::SPresentEvent& event) {
++        PerGpuProf::CStallGuard presentStall("Monitor:onPresented");
++        presentStall.detail = [&] { return m_name; };
+         timespec ts{};
+         auto     flags = event.flags;
+ 
+@@ -153,6 +159,59 @@ void CMonitor::onConnect(bool noRule) {
              flags &= ~Aquamarine::IOutput::AQ_OUTPUT_PRESENT_HW_CLOCK;
          }
  
@@ -788,7 +797,7 @@ index 7775fca..40b5d68 100644
          PROTO::presentation->onPresented(m_self.lock(), ts, event.refresh, event.seq, flags, event.commitID, event.presented);
  
          m_commitCoordinator->onPresented(event.commitID, event.presented);
-@@ -162,6 +219,10 @@ void CMonitor::onConnect(bool noRule) {
+@@ -162,6 +221,10 @@ void CMonitor::onConnect(bool noRule) {
              return;
          }
  
@@ -799,7 +808,7 @@ index 7775fca..40b5d68 100644
          if (m_pendingDpmsAnimation) {
              m_pendingDpmsAnimationCounter++;
              // we give ourselves 5 frames of a buffer. The first presentation event still doesn't usually say that we actually
-@@ -197,11 +258,11 @@ void CMonitor::onConnect(bool noRule) {
+@@ -197,11 +260,11 @@ void CMonitor::onConnect(bool noRule) {
              });
          }
  
@@ -815,7 +824,7 @@ index 7775fca..40b5d68 100644
              auto const NOW = Time::steadyNow();
              if (m_activeWorkspace)
                  g_pHyprRenderer->sendFrameEventsToWorkspace(mon, m_activeWorkspace, NOW);
-@@ -209,9 +270,10 @@ void CMonitor::onConnect(bool noRule) {
+@@ -209,9 +272,10 @@ void CMonitor::onConnect(bool noRule) {
                  g_pHyprRenderer->sendFrameEventsToWorkspace(mon, m_activeSpecialWorkspace, NOW);
          }
  
@@ -828,7 +837,7 @@ index 7775fca..40b5d68 100644
      });
  
      m_listeners.destroy = m_output->events.destroy.listen([this] {
-@@ -918,6 +980,7 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
+@@ -918,6 +982,7 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
  
      m_vrrActive = m_output->state->state().adaptiveSync // disabled here, will be tested in CConfigManager::ensureVRR()
          || m_createdByUser;                             // wayland backend doesn't allow for disabling adaptive_sync
@@ -836,7 +845,7 @@ index 7775fca..40b5d68 100644
  
      m_pixelSize = m_size;
  
-@@ -1080,6 +1143,7 @@ void CMonitor::scheduleFrame(Aquamarine::IOutput::scheduleFrameReason reason) {
+@@ -1080,6 +1145,7 @@ void CMonitor::scheduleFrame(Aquamarine::IOutput::scheduleFrameReason reason) {
      if (m_renderingActive)
          m_pendingFrame = true;
  
@@ -844,7 +853,7 @@ index 7775fca..40b5d68 100644
      m_output->scheduleFrame(reason);
  }
  
-@@ -1925,7 +1989,7 @@ uint16_t CMonitor::isDSBlocked(bool full) {
+@@ -1925,7 +1991,7 @@ uint16_t CMonitor::isDSBlocked(bool full) {
              reasons |= DS_BLOCK_WINDOWED;
              if (!full)
                  return reasons;
@@ -853,7 +862,7 @@ index 7775fca..40b5d68 100644
              reasons |= DS_BLOCK_CONTENT;
              if (!full)
                  return reasons;
-@@ -1974,9 +2038,19 @@ uint16_t CMonitor::isDSBlocked(bool full) {
+@@ -1974,9 +2040,19 @@ uint16_t CMonitor::isDSBlocked(bool full) {
              return reasons;
      }
  
@@ -876,7 +885,7 @@ index 7775fca..40b5d68 100644
          reasons |= DS_BLOCK_DMA;
          if (!full)
              return reasons;
-@@ -2015,10 +2089,10 @@ bool CMonitor::attemptDirectScanout() {
+@@ -2015,10 +2091,10 @@ bool CMonitor::attemptDirectScanout() {
          PROTO::presentation->tagQueued(m_self.lock(), 0, m_tearingState.activelyTearing, m_vrrActive);
  
          if (m_scanoutNeedsCursorUpdate) {
@@ -891,7 +900,7 @@ index 7775fca..40b5d68 100644
  
              if (!m_output->commit()) {
                  LOG(Log::TRACE, "attemptDirectScanout: failed to commit cursor update");
-@@ -2041,8 +2115,8 @@ bool CMonitor::attemptDirectScanout() {
+@@ -2041,8 +2117,8 @@ bool CMonitor::attemptDirectScanout() {
      LOG(Log::TRACE, "attemptDirectScanout: surface {:x} passed, will attempt, buffer {} fmt: {} -> {} (mod {})", rc<uintptr_t>(PSURFACE.get()),
          rc<uintptr_t>(PSURFACE->m_current.buffer.m_buffer.get()), m_drmFormat, params.format, params.modifier);
  
@@ -902,7 +911,7 @@ index 7775fca..40b5d68 100644
  
      // entering into scanout, so save monitor format
      if (m_lastScanout.expired())
-@@ -2090,7 +2164,8 @@ bool CMonitor::attemptDirectScanout() {
+@@ -2090,7 +2166,8 @@ bool CMonitor::attemptDirectScanout() {
      m_output->state->addDamage(scanoutDamage);
  
      // multigpu needs a fence to trigger fence syncing blits and also committing with the recreated dgpu fence
@@ -912,7 +921,7 @@ index 7775fca..40b5d68 100644
          auto sync = g_pHyprRenderer->createSyncFDManager();
  
          if (sync && sync->isValid()) {
-@@ -2629,18 +2704,33 @@ bool CMonitorState::updateSwapchain() {
+@@ -2629,18 +2706,33 @@ bool CMonitorState::updateSwapchain() {
      if (!m_owner->m_output)
          return false;
  
@@ -951,7 +960,7 @@ index 7775fca..40b5d68 100644
      options.format  = m_owner->m_drmFormat;
      options.scanout = true;
      options.length  = 3;
-@@ -2733,7 +2823,13 @@ WP<CMonitorResources> CMonitor::resources() {
+@@ -2733,7 +2825,13 @@ WP<CMonitorResources> CMonitor::resources() {
      const auto DRM_FORMAT = useFP16() ? DRM_FORMAT_ABGR16161616F : m_output->state->state().drmFormat;
      const auto DESC       = workBufferImageDescription();
  
@@ -1020,7 +1029,7 @@ index c37e48c..db03c33 100644
        private:
          void                updateMatrix();
 diff --git a/src/output/MonitorFrameScheduler.cpp b/src/output/MonitorFrameScheduler.cpp
-index 7c76e17..59b3b03 100644
+index 7c76e17..990e402 100644
 --- a/src/output/MonitorFrameScheduler.cpp
 +++ b/src/output/MonitorFrameScheduler.cpp
 @@ -1,15 +1,162 @@
@@ -1230,8 +1239,8 @@ index 7c76e17..59b3b03 100644
 +                // >3% miss rate over 64 committed frames: widen budget moderately.
 +                m_latchBudgetUs = std::min(maxBudget, m_latchBudgetUs + 250);
 +            } else if (m_latchWindowMisses == 0) {
-+                // 64 clean committed frames: tighten budget back toward measured cost + margin.
-+                const int64_t floorUs = std::clamp(m_avgFrameCostUs + 1400, minBudget, maxBudget);
++                // 64 clean committed frames: tighten budget back toward streaming p98 cost + margin.
++                const int64_t floorUs = std::clamp(sc<int64_t>(m_frameCostQ98Us) + 800, minBudget, maxBudget);
 +                if (m_latchBudgetUs > floorUs)
 +                    m_latchBudgetUs = std::max(floorUs, m_latchBudgetUs - 150);
 +            }
@@ -1336,7 +1345,7 @@ index 7c76e17..59b3b03 100644
 +    const auto periodUs  = sc<int64_t>(1'000'000.0 / hz);
 +    const auto minBudget = (hz > 90.f) ? int64_t{2000} : int64_t{6000};
 +    const auto maxBudget = (hz > 90.f) ? std::min<int64_t>(4200, std::max<int64_t>(2000, periodUs - 3500)) : std::min<int64_t>(7500, std::max<int64_t>(6000, periodUs - 8000));
-+    return std::clamp(std::max(m_latchBudgetUs, m_avgFrameCostUs + 1200), minBudget, maxBudget);
++    return std::clamp(std::max(m_latchBudgetUs, sc<int64_t>(m_frameCostQ98Us) + 800), minBudget, maxBudget);
 +}
 +
 +void CMonitorFrameScheduler::dispatchNow(const PHLMONITOR& mon) {
@@ -1361,7 +1370,7 @@ index 7c76e17..59b3b03 100644
  }
  
  void CMonitorFrameScheduler::onFrame() {
-@@ -87,6 +362,98 @@ void CMonitorFrameScheduler::onFrame() {
+@@ -87,6 +362,101 @@ void CMonitorFrameScheduler::onFrame() {
      if (!PMONITOR || !canRender())
          return;
  
@@ -1430,18 +1439,21 @@ index 7c76e17..59b3b03 100644
 +    auto                    finishFrame = [&]() {
 +        if (!selfGuard)
 +            return;
-+        const auto dtUs  = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - tFrame0).count();
-+        m_avgFrameCostUs = std::clamp((m_avgFrameCostUs * 3 + dtUs) / 4, int64_t{1000}, int64_t{12000});
++        const auto dtUs            = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - tFrame0).count();
++        const bool submittedCommit = (m_commits > commitsBefore) || (PMONITOR->m_commitCoordinator && PMONITOR->m_commitCoordinator->hasPendingCommit());
++        if (submittedCommit) {
++            m_avgFrameCostUs = std::clamp((m_avgFrameCostUs * 3 + dtUs) / 4, int64_t{1000}, int64_t{12000});
++            // Streaming p98 quantile estimator (Robbins-Monro): q <- q + eta * (1[cost > q] - eps)
++            // Only updated on committed frames so empty/zero-damage ticks never deflate the budget.
++            constexpr double EPS   = 0.02;
++            constexpr double ETA   = 150.0;
++            const double     ind   = (sc<double>(dtUs) > m_frameCostQ98Us) ? 1.0 : 0.0;
++            m_frameCostQ98Us       = std::clamp(m_frameCostQ98Us + ETA * (ind - EPS), 1000.0, 12000.0);
++            m_committedLatchTarget = pendingTarget;
++        }
 +
 +        if (m_crossGpuBypassFrames > 0)
 +            --m_crossGpuBypassFrames;
-+
-+        // Only evaluate late-latch miss rate on frames that actually submitted a commit.
-+        // With async_commit enabled, m_events.commit fires later in onCommitResult(), so also check
-+        // hasPendingCommit() (guaranteed false at executeFrame() entry via canRender()).
-+        const bool submittedCommit = (m_commits > commitsBefore) || (PMONITOR->m_commitCoordinator && PMONITOR->m_commitCoordinator->hasPendingCommit());
-+        if (submittedCommit)
-+            m_committedLatchTarget = pendingTarget;
 +
 +        // After a higher-Hz frame finishes (whether via flushPendingFrames or onFrame fast path),
 +        // immediately wake any deferred lower-Hz monitor.
@@ -1460,7 +1472,7 @@ index 7c76e17..59b3b03 100644
      PMONITOR->recheckSolitary();
  
      PMONITOR->m_tearingState.busy = false;
-@@ -104,6 +471,16 @@ void CMonitorFrameScheduler::onFrame() {
+@@ -104,6 +474,16 @@ void CMonitorFrameScheduler::onFrame() {
          PMONITOR->m_lastPresentationTimer.reset();
  
          g_pHyprRenderer->renderMonitor(PMONITOR);
@@ -1477,7 +1489,7 @@ index 7c76e17..59b3b03 100644
          return;
      }
  
-@@ -120,24 +497,44 @@ void CMonitorFrameScheduler::onFrame() {
+@@ -120,24 +500,44 @@ void CMonitorFrameScheduler::onFrame() {
      // FIXME: this is horrible. "renderMonitor" should not be able to do that.
      auto self = m_self;
  
@@ -1526,7 +1538,7 @@ index 7c76e17..59b3b03 100644
              return;
          onSyncFired();
 diff --git a/src/output/MonitorFrameScheduler.hpp b/src/output/MonitorFrameScheduler.hpp
-index 11c130a..b03f73f 100644
+index 11c130a..ca270e7 100644
 --- a/src/output/MonitorFrameScheduler.hpp
 +++ b/src/output/MonitorFrameScheduler.hpp
 @@ -1,9 +1,12 @@
@@ -1542,7 +1554,7 @@ index 11c130a..b03f73f 100644
  
  namespace Monitor {
      class CMonitorFrameScheduler {
-@@ -11,24 +14,59 @@ namespace Monitor {
+@@ -11,24 +14,60 @@ namespace Monitor {
          using hrc = std::chrono::high_resolution_clock;
  
          CMonitorFrameScheduler(PHLMONITOR m);
@@ -1589,6 +1601,7 @@ index 11c130a..b03f73f 100644
 +        bool                                  m_frameQueued          = false;
 +        bool                                  m_deferredForHigherHz  = false;
 +        int64_t                               m_avgFrameCostUs       = 2500;
++        double                                m_frameCostQ98Us       = 2500.0; // streaming p98 quantile of committed frame CPU cost
 +        int64_t                               m_latchBudgetUs        = 2800;
 +        uint32_t                              m_latchWindowFrames    = 0;
 +        uint32_t                              m_latchWindowMisses    = 0;
@@ -5955,7 +5968,7 @@ index ac00f5b..c3f3976 100644
          friend class CHyprOpenGLImpl;
      };
 diff --git a/src/render/OpenGL.cpp b/src/render/OpenGL.cpp
-index cb2801c..5a65d0d 100644
+index cb2801c..fd85c9b 100644
 --- a/src/render/OpenGL.cpp
 +++ b/src/render/OpenGL.cpp
 @@ -8,6 +8,8 @@
@@ -7411,7 +7424,7 @@ index cb2801c..5a65d0d 100644
  }
  
  WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, ShaderFeatureFlags features, eTransferFunction sourceTF, eTransferFunction targetTF) {
-@@ -2591,20 +2553,27 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, Shad
+@@ -2591,20 +2553,31 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, Shad
  }
  
  WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, const SShaderVariant& variant) {
@@ -7423,9 +7436,12 @@ index cb2801c..5a65d0d 100644
      auto  it       = variants.find(variant);
  
      if (it == variants.end()) {
--        auto shader = makeShared<CShader>();
 +        PerGpuProf::CStallGuard stall("OpenGL:compileShaderVariant");
-+        auto                    shader = makeShared<CShader>();
++        stall.detail = [&] {
++            return std::format("{} f={} tf={}-{} dev={}", FRAG_SHADERS[frag], variant.features, sc<int>(variant.sourceTF), sc<int>(variant.targetTF),
++                               m_activeDevice ? m_activeDevice->name() : std::string{"?"});
++        };
+         auto shader = makeShared<CShader>();
  
          LOG(Log::INFO, "compiling feature set {} (TFs {} -> {}) for {}", variant.features, sc<int>(variant.sourceTF), sc<int>(variant.targetTF), FRAG_SHADERS[frag]);
  
@@ -7442,7 +7458,7 @@ index cb2801c..5a65d0d 100644
          return it->second;
      }
  
-@@ -2612,8 +2581,254 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, cons
+@@ -2612,8 +2585,254 @@ WP<CShader> CHyprOpenGLImpl::getShaderVariant(ePreparedFragmentShader frag, cons
      return it->second;
  }
  
@@ -7698,7 +7714,7 @@ index cb2801c..5a65d0d 100644
  }
  
  void SRenderModifData::applyToBox(CBox& box) {
-@@ -2678,9 +2893,17 @@ float SRenderModifData::combinedScale() {
+@@ -2678,9 +2897,17 @@ float SRenderModifData::combinedScale() {
  }
  
  UP<CEGLSync> CEGLSync::create() {
@@ -7718,7 +7734,7 @@ index cb2801c..5a65d0d 100644
  
      if UNLIKELY (sync == EGL_NO_SYNC_KHR) {
          LOG(Log::ERR, "eglCreateSyncKHR failed");
-@@ -2689,22 +2912,25 @@ UP<CEGLSync> CEGLSync::create() {
+@@ -2689,22 +2916,25 @@ UP<CEGLSync> CEGLSync::create() {
  
      // we need to flush otherwise we might not get a valid fd
      glFlush();
@@ -7749,7 +7765,7 @@ index cb2801c..5a65d0d 100644
  
      return eglSync;
  }
-@@ -2713,7 +2939,11 @@ CEGLSync::~CEGLSync() {
+@@ -2713,7 +2943,11 @@ CEGLSync::~CEGLSync() {
      if UNLIKELY (m_sync == EGL_NO_SYNC_KHR)
          return;
  
@@ -8176,10 +8192,10 @@ index ffaa353..4ae0c3c 100644
          friend class CGLElementRenderer;
 diff --git a/src/render/PerGpuProf.hpp b/src/render/PerGpuProf.hpp
 new file mode 100644
-index 0000000..b423158
+index 0000000..71eff9c
 --- /dev/null
 +++ b/src/render/PerGpuProf.hpp
-@@ -0,0 +1,321 @@
+@@ -0,0 +1,337 @@
 +#pragma once
 +
 +#include <algorithm>
@@ -8193,6 +8209,7 @@ index 0000000..b423158
 +#include <sys/stat.h>
 +#include <unistd.h>
 +#include <unordered_map>
++#include <vector>
 +
 +namespace PerGpuProf {
 +
@@ -8301,19 +8318,21 @@ index 0000000..b423158
 +    };
 +
 +    struct SStat {
-+        uint64_t count                = 0; // for monitors: renderMonitor() calls, early returns included
-+        uint64_t totalUs              = 0;
-+        uint64_t maxUs                = 0;
-+        uint64_t bytes                = 0;
-+        uint64_t presented            = 0;
-+        uint64_t missedVblanks        = 0;
-+        uint64_t missedEvents         = 0;
-+        uint64_t maxPresentIntervalUs = 0;
-+        uint64_t submitted            = 0;
-+        uint64_t ebusy                = 0;
-+        uint64_t ebusyRecovered       = 0;
-+        uint64_t dropped              = 0;
-+        void     add(uint64_t us, uint64_t b = 0) {
++        uint64_t              count                = 0; // for monitors: renderMonitor() calls, early returns included
++        uint64_t              totalUs              = 0;
++        uint64_t              maxUs                = 0;
++        uint64_t              bytes                = 0;
++        uint64_t              presented            = 0;
++        uint64_t              missedVblanks        = 0;
++        uint64_t              compMissed           = 0; // missed while compositor was continuously busy (excludes client cadence)
++        uint64_t              missedEvents         = 0;
++        uint64_t              maxPresentIntervalUs = 0;
++        uint64_t              submitted            = 0;
++        uint64_t              ebusy                = 0;
++        uint64_t              ebusyRecovered       = 0;
++        uint64_t              dropped              = 0;
++        std::vector<uint64_t> presentIntervalsUs;
++        void                  add(uint64_t us, uint64_t b = 0) {
 +            ++count;
 +            totalUs += us;
 +            if (us > maxUs)
@@ -8361,10 +8380,14 @@ index 0000000..b423158
 +            ++s.presented;
 +            if (t.lastPresentUs > 0 && t.firstSchedUs > 0 && t.firstSchedUs <= t.lastPresentUs + periodUs) {
 +                const uint64_t dtUs = presentUs > t.lastPresentUs ? (presentUs - t.lastPresentUs) : 0;
++                if (dtUs > 0 && s.presentIntervalsUs.size() < 512)
++                    s.presentIntervalsUs.push_back(dtUs);
 +                if (dtUs > (periodUs * 3) / 2) {
 +                    const uint64_t missed = std::max<uint64_t>(1, (dtUs + periodUs / 2) / periodUs - 1);
 +                    s.missedVblanks += missed;
 +                    ++s.missedEvents;
++                    if (t.firstSchedUs <= t.lastPresentUs + periodUs / 4)
++                        s.compMissed += missed;
 +                    if (dtUs > s.maxPresentIntervalUs)
 +                        s.maxPresentIntervalUs = dtUs;
 +                }
@@ -8411,15 +8434,24 @@ index 0000000..b423158
 +                    std::fprintf(f, "=== PerGpuProf (%.2fs) [disable=%s] ===\n", SEC, dis);
 +                else
 +                    std::fprintf(f, "=== PerGpuProf (%.2fs) ===\n", SEC);
-+                for (const auto& [name, s] : monitors) {
++                for (auto& [name, s] : monitors) {
 +                    if (!s.count && !s.presented && !s.submitted && !s.dropped)
 +                        continue;
 +                    const double avg = s.count ? (double(s.totalUs) / s.count) : 0.0;
++                    double       p50 = 0.0, p99 = 0.0, p999 = 0.0;
++                    if (!s.presentIntervalsUs.empty()) {
++                        std::sort(s.presentIntervalsUs.begin(), s.presentIntervalsUs.end());
++                        const size_t n = s.presentIntervalsUs.size();
++                        p50            = s.presentIntervalsUs[(n - 1) * 50 / 100] / 1000.0;
++                        p99            = s.presentIntervalsUs[(n - 1) * 99 / 100] / 1000.0;
++                        p999           = s.presentIntervalsUs[(n - 1) * 999 / 1000] / 1000.0;
++                    }
 +                    std::fprintf(f,
-+                                 "  monitor %-10s: calls %5.1f/s | frames %5.1f/s | avg %6.0f us | max %6lu us | cpu %5.1f ms/s | pres %4lu | missed %3lu (%lu ev, max %.1f ms) | "
-+                                 "ebusy %lu (recovered %lu) | dropped %lu\n",
-+                                 name.c_str(), s.count / SEC, s.submitted / SEC, avg, s.maxUs, (s.totalUs / 1000.0) / SEC, s.presented, s.missedVblanks, s.missedEvents,
-+                                 s.maxPresentIntervalUs / 1000.0, s.ebusy, s.ebusyRecovered, s.dropped);
++                                 "  monitor %-10s: calls %5.1f/s | frames %5.1f/s | avg %6.0f us | max %6lu us | cpu %5.1f ms/s | pres %4lu | missed %3lu (comp %3lu, %lu ev, max "
++                                 "%.1f ms) | "
++                                 "dt p50/99/99.9 %.1f/%.1f/%.1f ms | ebusy %lu (recovered %lu) | dropped %lu\n",
++                                 name.c_str(), s.count / SEC, s.submitted / SEC, avg, s.maxUs, (s.totalUs / 1000.0) / SEC, s.presented, s.missedVblanks, s.compMissed,
++                                 s.missedEvents, s.maxPresentIntervalUs / 1000.0, p50, p99, p999, s.ebusy, s.ebusyRecovered, s.dropped);
 +                }
 +                if (ctxSwitch.count) {
 +                    std::fprintf(f, "  makeDeviceCurrent : %6.1f /s | avg %5.0f us | max %6lu us | total %5.1f ms/s\n", ctxSwitch.count / SEC,
@@ -12110,10 +12142,10 @@ index 4e60431..4c06dec 100644
      };
  }
 diff --git a/src/render/gl/GLTexture.cpp b/src/render/gl/GLTexture.cpp
-index 41a95f9..c104bec 100644
+index 41a95f9..3f9efd3 100644
 --- a/src/render/gl/GLTexture.cpp
 +++ b/src/render/gl/GLTexture.cpp
-@@ -1,14 +1,142 @@
+@@ -1,14 +1,144 @@
  #include "GLTexture.hpp"
 +#include "GLDeviceContext.hpp"
 +#include "../OpenGL.hpp"
@@ -12214,21 +12246,23 @@ index 41a95f9..c104bec 100644
 +    };
 +
 +    struct SReadbackScratch {
-+        GLuint     readFB        = 0;
-+        GLuint     writeFB       = 0; // a texture being copied into (copyFrom)
-+        GLuint     dstFB         = 0;
-+        GLuint     dstRB         = 0;
-+        GLsizei    dstW          = 0;
-+        GLsizei    dstH          = 0;
-+        GLuint     prog          = 0;
-+        GLint      uTexLoc       = -1;
-+        GLint      uUvScaleLoc   = -1;
-+        GLuint     extProg       = 0;
-+        GLint      extUTexLoc    = -1;
-+        GLint      extUvScaleLoc = -1;
-+        GLuint     vao           = 0;
-+        GLuint     packPBO       = 0; // readPixels() of boxes
-+        GLsizeiptr packPBOSize   = 0;
++        GLuint                readFB        = 0;
++        GLuint                writeFB       = 0; // a texture being copied into (copyFrom)
++        GLuint                dstFB         = 0;
++        GLuint                dstRB         = 0;
++        GLsizei               dstW          = 0;
++        GLsizei               dstH          = 0;
++        GLuint                prog          = 0;
++        GLint                 uTexLoc       = -1;
++        GLint                 uUvScaleLoc   = -1;
++        GLuint                extProg       = 0;
++        GLint                 extUTexLoc    = -1;
++        GLint                 extUvScaleLoc = -1;
++        GLuint                vao           = 0;
++        GLuint                packPBO       = 0; // readPixels() of boxes
++        GLsizeiptr            packPBOSize   = 0;
++        std::array<GLuint, 2> unpackPBO     = {0, 0}; // orphaned PBO ring for large SHM uploads
++        uint8_t               unpackPBONext = 0;
 +
 +        // the GPU context the names were made in
 +        WP<CGLDeviceContext> device;
@@ -12256,7 +12290,7 @@ index 41a95f9..c104bec 100644
  CGLTexture::CGLTexture(bool opaque) {
      m_opaque = opaque;
  }
-@@ -17,14 +145,23 @@ CGLTexture::~CGLTexture() {
+@@ -17,14 +147,23 @@ CGLTexture::~CGLTexture() {
      if (!g_pCompositor || g_pCompositor->m_isShuttingDown || !g_pHyprRenderer || !g_pHyprOpenGL)
          return;
  
@@ -12282,7 +12316,7 @@ index 41a95f9..c104bec 100644
      m_eglImage = nullptr;
      m_cachedStates.fill(std::nullopt);
  }
-@@ -41,7 +178,7 @@ CGLTexture::CGLTexture(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, con
+@@ -41,7 +180,7 @@ CGLTexture::CGLTexture(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, con
      m_size          = size_;
      m_isSynchronous = true;
      m_target        = GL_TEXTURE_2D;
@@ -12291,7 +12325,7 @@ index 41a95f9..c104bec 100644
      bind();
      setTexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
      setTexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-@@ -90,8 +227,50 @@ CGLTexture::CGLTexture(const Aquamarine::SDMABUFAttrs& attrs, void* image, bool
+@@ -90,8 +229,50 @@ CGLTexture::CGLTexture(const Aquamarine::SDMABUFAttrs& attrs, void* image, bool
      bind();
      setTexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
      setTexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -12343,7 +12377,7 @@ index 41a95f9..c104bec 100644
  }
  
  CGLTexture::CGLTexture(std::span<const float> lut3D, size_t N) : ITexture(lut3D, N), m_target(GL_TEXTURE_3D) {
-@@ -124,7 +303,9 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
+@@ -124,7 +305,9 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
      if (damage.empty())
          return;
  
@@ -12354,7 +12388,103 @@ index 41a95f9..c104bec 100644
  
      const auto format = getPixelFormatFromDRM(drmFormat);
      ASSERT(format);
-@@ -167,11 +348,56 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
+@@ -141,24 +324,83 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
+         alignmentChanged = true;
+     }
+ 
+-    GLCALL(glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, stride / format->bytesPerBlock));
++    const CRegion CLAMPED = damage.copy().intersect(CBox{{}, m_size});
++    struct SUploadRect {
++        int    x, y, w, h;
++        size_t pboOffset;
++    };
++    std::vector<SUploadRect> uploadRects;
++    size_t                   totalUploadBytes = 0;
++    CLAMPED.forEachRect([&](const auto& rect) {
++        const int w = rect.x2 - rect.x1;
++        const int h = rect.y2 - rect.y1;
++        if (w <= 0 || h <= 0)
++            return;
++        uploadRects.push_back({rect.x1, rect.y1, w, h, totalUploadBytes});
++        totalUploadBytes += sc<size_t>(w) * sc<size_t>(h) * format->bytesPerBlock;
++    });
+ 
+-    damage.copy().intersect(CBox{{}, m_size}).forEachRect([&format, &pixels](const auto& rect) {
+-        GLCALL(glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, rect.x1));
+-        GLCALL(glPixelStorei(GL_UNPACK_SKIP_ROWS_EXT, rect.y1));
++    // For large SHM uploads (>= 512 KB, e.g. 4K/5K surfaces), stage through an orphaned
++    // GL_PIXEL_UNPACK_BUFFER so glTexSubImage2D never stalls waiting for the GPU to finish
++    // sampling the previous frame's texture.
++    constexpr size_t PBO_THRESHOLD_BYTES = 512 * 1024;
++    bool             usedUnpackPBO       = false;
++    if (totalUploadBytes >= PBO_THRESHOLD_BYTES && !uploadRects.empty()) {
++        auto& scratch = getReadbackScratch(m_device);
++        if (!scratch.unpackPBO[0])
++            glGenBuffers(2, scratch.unpackPBO.data());
++        const GLuint pbo      = scratch.unpackPBO[scratch.unpackPBONext];
++        scratch.unpackPBONext = (scratch.unpackPBONext + 1) & 1;
++        if (pbo) {
++            GLint prevUnpack = 0;
++            glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &prevUnpack);
++            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
++            glBufferData(GL_PIXEL_UNPACK_BUFFER, sc<GLsizeiptr>(totalUploadBytes), nullptr, GL_STREAM_DRAW);
++            auto* mapped = sc<uint8_t*>(
++                glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, sc<GLsizeiptr>(totalUploadBytes), GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
++            if (mapped) {
++                for (const auto& r : uploadRects) {
++                    const size_t rowBytes = sc<size_t>(r.w) * format->bytesPerBlock;
++                    uint8_t*     dst      = mapped + r.pboOffset;
++                    const auto*  src      = pixels + sc<size_t>(r.y) * stride + sc<size_t>(r.x) * format->bytesPerBlock;
++                    if (rowBytes == stride) {
++                        std::memcpy(dst, src, rowBytes * sc<size_t>(r.h));
++                    } else {
++                        for (int row = 0; row < r.h; ++row)
++                            std::memcpy(dst + sc<size_t>(row) * rowBytes, src + sc<size_t>(row) * stride, rowBytes);
++                    }
++                }
++                glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+ 
+-        int width  = rect.x2 - rect.x1;
+-        int height = rect.y2 - rect.y1;
+-        GLCALL(glTexSubImage2D(GL_TEXTURE_2D, 0, rect.x1, rect.y1, width, height, format->glFormat, format->glType, pixels));
+-    });
++                GLCALL(glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, 0));
++                GLCALL(glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, 0));
++                GLCALL(glPixelStorei(GL_UNPACK_SKIP_ROWS_EXT, 0));
++                for (const auto& r : uploadRects) {
++                    GLCALL(glTexSubImage2D(GL_TEXTURE_2D, 0, r.x, r.y, r.w, r.h, format->glFormat, format->glType, reinterpret_cast<const void*>(r.pboOffset)));
++                }
++                usedUnpackPBO = true;
++            }
++            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, prevUnpack);
++        }
++    }
++
++    if (!usedUnpackPBO) {
++        GLCALL(glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, stride / format->bytesPerBlock));
++
++        for (const auto& r : uploadRects) {
++            GLCALL(glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, r.x));
++            GLCALL(glPixelStorei(GL_UNPACK_SKIP_ROWS_EXT, r.y));
++            GLCALL(glTexSubImage2D(GL_TEXTURE_2D, 0, r.x, r.y, r.w, r.h, format->glFormat, format->glType, pixels));
++        }
++
++        GLCALL(glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, 0));
++        GLCALL(glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, 0));
++        GLCALL(glPixelStorei(GL_UNPACK_SKIP_ROWS_EXT, 0));
++    }
+ 
+     if (alignmentChanged)
+         GLCALL(glPixelStorei(GL_UNPACK_ALIGNMENT, 4));
+ 
+-    GLCALL(glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, 0));
+-    GLCALL(glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, 0));
+-    GLCALL(glPixelStorei(GL_UNPACK_SKIP_ROWS_EXT, 0));
+-
+     unbind();
+ 
+     if (m_keepDataCopy) {
+@@ -167,11 +409,56 @@ void CGLTexture::update(uint32_t drmFormat, uint8_t* pixels, uint32_t stride, co
      }
  }
  
@@ -12414,7 +12544,7 @@ index 41a95f9..c104bec 100644
  }
  
  void CGLTexture::bind() {
-@@ -190,6 +416,609 @@ bool CGLTexture::isDMA() {
+@@ -190,6 +477,609 @@ bool CGLTexture::isDMA() {
      return m_eglImage;
  }
  
