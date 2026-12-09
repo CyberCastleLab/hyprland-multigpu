@@ -10921,10 +10921,10 @@ index 0000000..0089efe
 +}
 diff --git a/src/render/gl/GLForeignTexture.cpp b/src/render/gl/GLForeignTexture.cpp
 new file mode 100644
-index 0000000..3dc0366
+index 0000000..fd914e6
 --- /dev/null
 +++ b/src/render/gl/GLForeignTexture.cpp
-@@ -0,0 +1,1989 @@
+@@ -0,0 +1,2045 @@
 +#include "GLForeignTexture.hpp"
 +#include "GLVulkanCopy.hpp"
 +#include "../PerGpuProf.hpp"
@@ -10935,8 +10935,11 @@ index 0000000..3dc0366
 +#include "../../debug/log/Logger.hpp"
 +#include "../../desktop/state/FocusState.hpp"
 +#include "../../desktop/view/WLSurface.hpp"
++#include "../../desktop/view/window/Window.hpp"
 +#include "../../helpers/Format.hpp"
 +#include "../../helpers/time/Time.hpp"
++#include "../../layout/LayoutManager.hpp"
++#include "../../layout/supplementary/DragController.hpp"
 +#include "../../managers/eventLoop/EventLoopManager.hpp"
 +#include "../../output/Monitor.hpp"
 +#include "../../output/MonitorFrameScheduler.hpp"
@@ -11737,6 +11740,26 @@ index 0000000..3dc0366
 +        return false;
 +    }
 +
++    // Returns true when the window owning `buffer` is actively being dragged by the user
++    // (MBIND_MOVE). Skipping cross-GPU copies while dragging across monitor borders avoids
++    // Thunderbolt bursts and synchronous readback stalls when a video window briefly overlaps
++    // the other GPU's TV.
++    bool isBufferBeingDragged(const SP<Aquamarine::IBuffer>& buffer) {
++        if (!buffer || !g_layoutManager || !g_layoutManager->dragController())
++            return false;
++        if (g_layoutManager->dragController()->mode() != MBIND_MOVE)
++            return false;
++        const auto TARGET = g_layoutManager->dragController()->target();
++        if (!TARGET)
++            return false;
++        const auto WIN = TARGET->window();
++        if (!WIN || !WIN->wlSurface())
++            return false;
++        if (const auto HLBUF = dynamic_cast<IHLBuffer*>(buffer.get()))
++            return HLBUF->m_lastSurface.lock() == WIN->wlSurface()->resource();
++        return false;
++    }
++
 +    // Returns the earliest next vblank deadline, refresh period, and p98 composition cost among
 +    // enabled monitors composited by dstDevID (preferring monitors that overlap this surface).
 +    std::optional<SDstVblankInfo> nextDstVblankForDevice(const SP<Aquamarine::IBuffer>& buffer, dev_t dstDevID, std::chrono::steady_clock::time_point now) {
@@ -12196,6 +12219,15 @@ index 0000000..3dc0366
 +        return;
 +    }
 +
++    if (isBufferBeingDragged(BUFFER)) {
++        m_stale = true;
++        if (!m_filled && !m_clearedOnce) {
++            clearTransparent();
++            m_clearedOnce = true;
++        }
++        return;
++    }
++
 +    const CBox FULL = {{}, m_size};
 +    if (WAS_STALE && !m_filled)
 +        m_damage.add(FULL);
@@ -12347,11 +12379,25 @@ index 0000000..3dc0366
 +    }
 +
 +    if (!copied && OWNER) {
-+        m_pixels.resize(sc<size_t>(m_size.x) * sc<size_t>(m_size.y) * 4);
-+        if (!OWNER->readBuffer(BUFFER, m_pixels)) {
-+            LOG(Log::ERR, "CGLForeignTexture: reading back a buffer from {} failed", OWNER->gpuName);
++        const auto NOW = std::chrono::steady_clock::now();
++        if (m_readBufferRetryAfter != std::chrono::steady_clock::time_point{} && NOW < m_readBufferRetryAfter) {
++            if (!m_filled && !m_clearedOnce) {
++                clearTransparent();
++                m_clearedOnce = true;
++            }
 +            return;
 +        }
++        m_pixels.resize(sc<size_t>(m_size.x) * sc<size_t>(m_size.y) * 4);
++        if (!OWNER->readBuffer(BUFFER, m_pixels)) {
++            m_readBufferRetryAfter = NOW + std::chrono::seconds(2);
++            if (!m_filled && !m_clearedOnce) {
++                clearTransparent();
++                m_clearedOnce = true;
++            }
++            LOG(Log::ERR, "CGLForeignTexture: reading back a buffer from {} failed (backing off 2s)", OWNER->gpuName);
++            return;
++        }
++        m_readBufferRetryAfter = {};
 +
 +        update(readbackFormat(m_opaque), m_pixels.data(), sc<uint32_t>(m_size.x) * 4, region);
 +        copied = true;
@@ -12551,6 +12597,11 @@ index 0000000..3dc0366
 +void CGLForeignTexture::tryPushZeroCopy() {
 +    if (PerGpuProf::isDisabled(PerGpuProf::eDisableFlag::ASYNC_ZC))
 +        return;
++    // If a previous copy already finished on the source GPU (deferred from doOnReadable to avoid
++    // an idle EGL context switch) and a newer frame is now ready to push, harvest it first so the
++    // staging slot and m_zcInFlight are freed instead of stalling for a full vblank.
++    if (m_zcInFlight.active && m_zcInFlight.sourceDone && g_pCompositor && !g_pCompositor->m_isShuttingDown)
++        harvestZeroCopy();
 +    if (!m_filled || !canTryZeroCopy() || m_zcInFlight.active || !m_texID || !m_stale)
 +        return;
 +    // Only push speculative cross-GPU copies for textures recently drawn on this GPU.
@@ -12561,7 +12612,7 @@ index 0000000..3dc0366
 +
 +    const auto BUFFER = m_buffer.lock();
 +    const auto DSTDEV = deviceContext().lock();
-+    if (!BUFFER || !DSTDEV)
++    if (!BUFFER || !DSTDEV || isBufferBeingDragged(BUFFER))
 +        return;
 +
 +    const CBox           FULL    = {{}, m_size};
@@ -12776,16 +12827,16 @@ index 0000000..3dc0366
 +                if (!alive || !alive->load())
 +                    return;
 +                m_zcInFlight.waiter.reset();
-+                m_zcInFlight.sourceDone = true;
++                m_zcInFlight.sourceDone   = true;
++                m_zcInFlight.sourceDoneAt = std::chrono::steady_clock::now();
 +                // Keep bufferRef alive across any immediate harvest so ~CDMABuffer() cannot reentrantly
 +                // destroy `this`, then drop it immediately so the client receives wl_buffer.release.
 +                auto       releasedRef = std::move(m_zcInFlight.bufferRef);
 +                const auto DSTDEV      = dstRef.lock();
-+                // Only harvest immediately on the event loop when the destination GPU context is
-+                // already current (zero EGL context switches). Otherwise defer harvestZeroCopy() to
-+                // the destination monitor's render pass (CGLForeignTexture::bind()), batching all
-+                // ready foreign textures into a single context activation.
-+                if (g_pCompositor && !g_pCompositor->m_isShuttingDown && DSTDEV && DSTDEV->isCurrent())
++                // Harvest immediately when the destination GPU context is already current (zero EGL
++                // context switches) OR when a newer frame is already waiting (m_stale), so we never
++                // stall the next copy for a full vblank. Otherwise defer to bind().
++                if (g_pCompositor && !g_pCompositor->m_isShuttingDown && DSTDEV && (DSTDEV->isCurrent() || m_stale))
 +                    harvestZeroCopy();
 +                releasedRef = {};
 +                if (alive->load()) {
@@ -12891,17 +12942,22 @@ index 0000000..3dc0366
 +                        /*flushOnExit=*/false) &&
 +        copied && slot.released.isValid();
 +
-+    const uint64_t bytes     = m_zcInFlight.bytes;
-+    const auto     startedAt = m_zcInFlight.startedAt;
-+    const dev_t    srcDevID  = m_zcInFlight.srcDevID;
-+    const dev_t    dstDevID  = m_zcInFlight.dstDevID;
-+    const bool     blit      = BLIT_FB && pool.blit;
++    const uint64_t bytes        = m_zcInFlight.bytes;
++    const auto     startedAt    = m_zcInFlight.startedAt;
++    const auto     sourceDoneAt = m_zcInFlight.sourceDoneAt;
++    const dev_t    srcDevID     = m_zcInFlight.srcDevID;
++    const dev_t    dstDevID     = m_zcInFlight.dstDevID;
++    const bool     blit         = BLIT_FB && pool.blit;
 +    cancelZeroCopyInFlight(/*requeueDamage=*/!ok);
 +
 +    if (!ok)
 +        return false;
 +
-+    const auto totalCopyUs = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - startedAt).count();
++    // Measure actual GPU transfer time (source copy), excluding any idle vblank wait between
++    // doOnReadable() and bind() so the TB3 bandwidth model stays accurate.
++    const auto nowHarvest  = std::chrono::steady_clock::now();
++    const auto srcEnd      = (sourceDoneAt != std::chrono::steady_clock::time_point{} && sourceDoneAt >= startedAt) ? sourceDoneAt : nowHarvest;
++    const auto totalCopyUs = std::chrono::duration_cast<std::chrono::microseconds>(srcEnd - startedAt).count();
 +    m_zcCopyCostUs         = std::clamp((m_zcCopyCostUs * 3 + totalCopyUs) / 4, int64_t{1000}, int64_t{6000});
 +    linkBandwidthModelFor(srcDevID, dstDevID).observe(bytes, totalCopyUs);
 +
@@ -12916,10 +12972,10 @@ index 0000000..3dc0366
 +}
 diff --git a/src/render/gl/GLForeignTexture.hpp b/src/render/gl/GLForeignTexture.hpp
 new file mode 100644
-index 0000000..2ec89c1
+index 0000000..1bd20b1
 --- /dev/null
 +++ b/src/render/gl/GLForeignTexture.hpp
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,134 @@
 +#pragma once
 +
 +#include "GLTexture.hpp"
@@ -13012,6 +13068,7 @@ index 0000000..2ec89c1
 +            CHLBufferReference                    bufferRef;
 +            WP<SReadableWaiter>                   waiter;
 +            std::chrono::steady_clock::time_point startedAt{};
++            std::chrono::steady_clock::time_point sourceDoneAt{};
 +        };
 +
 +        bool ensureStorage();
@@ -13037,6 +13094,7 @@ index 0000000..2ec89c1
 +        bool                                  m_filled            = false; // holds a whole copy, so damage alone can be copied
 +        uint8_t                               m_zeroCopyFailCount = 0;
 +        std::chrono::steady_clock::time_point m_zeroCopyRetryAfter{};
++        std::chrono::steady_clock::time_point m_readBufferRetryAfter{};
 +        bool                                  m_storageFailed = false;
 +        bool                                  m_clearedOnce   = false;
 +        bool                                  m_inRefresh     = false;
