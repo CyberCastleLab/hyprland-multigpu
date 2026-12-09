@@ -1164,7 +1164,7 @@
       <div class="brand-title"><span class="brand-dot"></span> Hyprland Multi-GPU</div>
       <button class="theme-btn" onclick="toggleTheme()" title="Toggle light/dark theme">◐</button>
     </div>
-    <div class="brand-sub">Hyprland 0.57.2 @ 585f286<br>Aquamarine 0.16.0 @ 22383c2</div>
+    <div class="brand-sub">Hyprland 0.57.2 @ 77a1521<br>Aquamarine 0.16.0 @ c68948e</div>
   </div>
 
   <div class="search-box">
@@ -1205,9 +1205,9 @@
   <main id="wikiContent">
     <div class="hero">
       <div class="hero-badges">
-        <span class="badge b-green">TAG bom-20261206-1</span>
-        <span class="badge b-cyan">Hyprland 585f286</span>
-        <span class="badge b-violet">Aquamarine 22383c2 (8 files)</span>
+        <span class="badge b-green">P0 + P1 + P2 Validated</span>
+        <span class="badge b-cyan">Hyprland 77a1521</span>
+        <span class="badge b-violet">Aquamarine c68948e (9 files)</span>
         <span class="badge b-amber">BSD-3-Clause</span>
       </div>
       <h1>Hyprland Multi-GPU — Engineering Wiki</h1>
@@ -1225,19 +1225,19 @@
           <div class="kpi-sub">Before: 9 FPS → 85 FPS</div>
         </div>
         <div class="kpi">
-          <div class="kpi-val cyan">8.14 ms</div>
+          <div class="kpi-val cyan">7.94 ms</div>
           <div class="kpi-lbl">Commit-to-Screen</div>
-          <div class="kpi-sub">Before: 15.76 ms (2 vblanks)</div>
+          <div class="kpi-sub">Before: 15.76 ms (100% 1-vblank)</div>
         </div>
         <div class="kpi">
-          <div class="kpi-val green">3–6 MB/s</div>
+          <div class="kpi-val green">5/1 MB/s</div>
           <div class="kpi-lbl">TB3 Native Traffic</div>
           <div class="kpi-sub">Before: 574 MB/s · 0 stalls</div>
         </div>
         <div class="kpi">
           <div class="kpi-val violet">0 MiB</div>
           <div class="kpi-lbl">eGPU VRAM (AI Mode)</div>
-          <div class="kpi-sub">87 volatile .so isolated</div>
+          <div class="kpi-sub">88 volatile .so isolated</div>
         </div>
       </div>
     </div>
@@ -1691,7 +1691,7 @@
         </svg>
       </div>
 
-      <h3><code>late_latch</code> v2 Adaptive Scheduler Parameters</h3>
+      <h3><code>late_latch</code> v3 Adaptive Scheduler Parameters (<code>77a1521</code>)</h3>
       <div class="table-wrap">
         <table>
           <thead>
@@ -1703,29 +1703,34 @@
           </thead>
           <tbody>
             <tr>
-              <td class="mono">Adaptive window</td>
-              <td class="mono">64 commits</td>
-              <td>Symmetric rolling window replaces v1's asymmetric ratchet that drifted into 61 FPS regressions.</td>
+              <td class="mono">Vblank PLL</td>
+              <td class="mono good">2-state asymmetric PI</td>
+              <td>Phase (<code>α⁻=0.5</code>, <code>α⁺=0.015</code>) + bias-matched period integrator tracks crystal drift (±200 ppm) and filters unilateral +0.3–1.0 ms NVIDIA TB3 flip jitter.</td>
+            </tr>
+            <tr>
+              <td class="mono">Cost estimator &amp; AIMD</td>
+              <td class="mono">Exact p98 (64-ring E2E)</td>
+              <td>2nd-largest E2E async commit latency over 64 frames + AIMD (+400 µs on miss, −100 µs after 64 clean) tagged by <code>commitID</code>; late-arriving clients never poison feedback.</td>
             </tr>
             <tr>
               <td class="mono">Budget (&gt; 90 Hz / 120 Hz)</td>
-              <td class="mono good">2.8 – 4.2 ms</td>
-              <td>Leaves ~5.5 ms open after vblank for presentation-paced clients to render and commit.</td>
+              <td class="mono good">2.0 – 4.2 ms (init 3.4)</td>
+              <td>Cold-starts cleanly at 120 Hz (even at GPU P8 210 MHz) and tightens dynamically down to ~2.3 ms, leaving ~5–6 ms open after vblank.</td>
             </tr>
             <tr>
               <td class="mono">Budget (≤ 90 Hz / 60 Hz)</td>
-              <td class="mono cyan">6.0 – 7.5 ms</td>
-              <td>Generous safety margin on 16.67 ms cycles with zero missed vblanks.</td>
+              <td class="mono cyan">5.5 – 8.0 ms (init 6.2)</td>
+              <td>Generous safety margin on 16.67 ms cycles with 0 missed vblanks and 95–100% 1-vblank delivery across 1–7 ms client delays.</td>
+            </tr>
+            <tr>
+              <td class="mono">Deferred <code>wl_surface.frame</code></td>
+              <td class="mono good">1 wakeup / vblank</td>
+              <td>Defers mid-interval <code>presentFeedback()</code> callbacks to <code>onPresented()</code> under late-latch, cutting discarded frames from 29–45% to &lt;1%.</td>
             </tr>
             <tr>
               <td class="mono">Circuit breaker</td>
-              <td class="mono warn">30 s cooldown</td>
-              <td>Automatically suspends late-latch if consecutive vblank misses spike under extreme load, then re-enables cleanly.</td>
-            </tr>
-            <tr>
-              <td class="mono">Auto-bypass paths</td>
-              <td class="mono">DS · VRR · Tear · Cross-GPU</td>
-              <td>Immediate commit when Direct Scanout, VRR, tearing, or cross-GPU copies are active so latency is never added.</td>
+              <td class="mono warn">64-bit mask · 30 s</td>
+              <td>Trips only if ≥25% of held commits still miss at <code>maxBudget</code>; blocking cross-GPU fallbacks, DS, VRR, tearing, and animations auto-bypass cleanly.</td>
             </tr>
           </tbody>
         </table>
@@ -1752,7 +1757,7 @@
             <div class="bar-track"><div class="bar-fill fill-amber" style="width:70.8%"></div></div>
           </div>
           <div class="bar-row">
-            <div class="bar-meta"><span>Windowed Composed (76ad5a5)</span><span style="color:var(--green);font-weight:700;">119.5 FPS</span></div>
+            <div class="bar-meta"><span>Windowed Composed (77a1521)</span><span style="color:var(--green);font-weight:700;">119.5 FPS</span></div>
             <div class="bar-track"><div class="bar-fill fill-green" style="width:99.6%"></div></div>
           </div>
           <div class="bar-row">
@@ -1789,40 +1794,46 @@
             <tr>
               <th>Workload on 120 Hz Output (<code>HDMI-A-3</code>)</th>
               <th class="num">No late-latch (<code>50624d1</code>)</th>
-              <th class="num">Late-latch v1 (<code>1c19160</code>)</th>
-              <th class="num">Current (<code>0d48b06</code> / <code>76ad5a5</code>)</th>
+              <th class="num">Late-latch v2 (<code>76ad5a5</code>)</th>
+              <th class="num">Current (<code>77a1521</code>)</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td>Real NVIDIA windowed app (<code>es2gears_wayland</code>)</td>
               <td class="num warn">68–86 FPS</td>
-              <td class="num bad">61–65 FPS</td>
               <td class="num good">113–119.5 FPS</td>
+              <td class="num good">119.4–119.8 FPS (0 missed)</td>
             </tr>
             <tr>
               <td>Commit-to-screen latency (frame-callback client)</td>
               <td class="num bad">15.76 ms</td>
-              <td class="num good">8.20 ms</td>
-              <td class="num good">8.14 ms</td>
+              <td class="num good">8.14 ms (29% disc.)</td>
+              <td class="num good"><strong>7.94 ms (100%, &lt;1% disc.)</strong></td>
             </tr>
             <tr>
               <td>FIFO/NVIDIA 1 ms client (solo) — 1 vblank</td>
               <td class="num bad">0% (14.59 ms)</td>
-              <td class="num good">99%</td>
               <td class="num good">90% (7.09 ms)</td>
+              <td class="num good"><strong>92% (6.77 ms)</strong></td>
             </tr>
             <tr>
               <td>FIFO/NVIDIA 3 ms client (solo) — 1 vblank</td>
               <td class="num bad">0% (12.53 ms)</td>
-              <td class="num warn">60%</td>
               <td class="num good">91–96% (5.11 ms)</td>
+              <td class="num good"><strong>92% (4.91 ms)</strong></td>
             </tr>
             <tr>
-              <td>FIFO/NVIDIA 3 ms client <strong>with another app animating</strong></td>
+              <td>FIFO/NVIDIA 5 ms client (solo) — 1 vblank</td>
+              <td class="num bad">0% (10.64 ms)</td>
+              <td class="num warn">—</td>
+              <td class="num good"><strong>76% (2.95 ms)</strong></td>
+            </tr>
+            <tr>
+              <td>FIFO/NVIDIA 1 ms / 3 ms <strong>with another app animating</strong></td>
               <td class="num bad">0% (12.83 ms)</td>
-              <td class="num warn">47%</td>
               <td class="num good">77–82% (4.51 ms)</td>
+              <td class="num good"><strong>90% (6.87 ms) / 72% (4.91 ms)</strong></td>
             </tr>
           </tbody>
         </table>
@@ -1896,6 +1907,24 @@
               <td class="num good"><strong>0.0 ms</strong></td>
               <td class="num good"><strong>5/1 MB/s</strong></td>
               <td class="num">17.3%</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>77a1521 [native] (P0–P2 + PLL/AIMD)</strong></td>
+              <td class="num good"><strong>5 (0 best)</strong></td>
+              <td class="num good"><strong>0</strong></td>
+              <td class="num good"><strong>0</strong></td>
+              <td class="num good"><strong>0.0 ms</strong></td>
+              <td class="num good"><strong>5/1 MB/s</strong></td>
+              <td class="num">17.3%</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>77a1521 [cross] (P0–P2 + tile/affine TB3)</strong></td>
+              <td class="num good"><strong>537</strong></td>
+              <td class="num good"><strong>4</strong></td>
+              <td class="num good"><strong>3 (0 run 2)</strong></td>
+              <td class="num good"><strong>5.5 ms</strong></td>
+              <td class="num good"><strong>285/227 MB/s</strong></td>
+              <td class="num">15.2%</td>
             </tr>
           </tbody>
         </table>
@@ -2372,7 +2401,7 @@ rm -f /tmp/hypr-pergpu-disable</pre>
     </section>
 
     <footer class="wiki-footer">
-      <span>Hyprland Multi-GPU Engineering Wiki · <code>585f286</code> / <code>22383c2</code> · BSD-3-Clause</span>
+      <span>Hyprland Multi-GPU Engineering Wiki · <code>77a1521</code> / <code>c68948e</code> · BSD-3-Clause</span>
       <span><a href="https://github.com/CyberCastleLab/hyprland-multigpu" target="_blank" rel="noopener">GitHub Repository ↗</a></span>
     </footer>
   </main>
